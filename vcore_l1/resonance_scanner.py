@@ -108,10 +108,7 @@ class MarkovMatrixAnalyzer:
                 if potential_factor > 1 and target_n % potential_factor == 0:
                     return potential_factor
         return None
-
-
-
-    # =========================================================================
+# =========================================================================
 # 2. ВЕКТОРНЫЙ РЕЗОНАНСНЫЙ ПОДБОР МАСШТАБА И МНОГОКАНАЛЬНЫЙ ЭМРТ-ТОМОГРАФ ВЕСОВ
 # =========================================================================
 
@@ -185,6 +182,7 @@ def scan_model_tomography(
     else:
         sd = model_or_state_dict
 
+    scan_dev = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     tomogram: Dict[str, Dict[str, Any]] = {}
     for name, tensor in sd.items():
         if not isinstance(tensor, torch.Tensor) or not tensor.is_floating_point() or tensor.ndim != 2:
@@ -192,7 +190,7 @@ def scan_model_tomography(
         if tensor.numel() < 256:
             continue
 
-        w = tensor.to(torch.float32)
+        w = tensor.to(device=scan_dev, dtype=torch.float32)
         abs_w = torch.abs(w)
 
         # Канал 1: Функциональный контраст (если есть статистика активаций γ_j)
@@ -261,6 +259,10 @@ def scan_model_tomography(
             "recommended_mode": rec_mode,
         }
 
+        del w, abs_w, flat, blocks, flat8, w_rot
+        if scan_dev.type == "cuda":
+            torch.cuda.empty_cache()
+
     return tomogram
 
 @torch.no_grad()
@@ -319,16 +321,16 @@ def surgical_unlearn_concept(
         for l_name, mod in target_layers.items():
             hooks.append(mod.register_forward_hook(_make_hook(l_name)))
 
-        for p in prompts:
-            raw_toks = tokenizer(p, return_tensors="pt", truncation=True, max_length=128)
-            toks = {k: (v.to(device) if isinstance(v, torch.Tensor) else v) for k, v in raw_toks.items()}
-            _ = model(**toks)
+        with torch.no_grad():
+            for p in prompts:
+                raw_toks = tokenizer(p, return_tensors="pt", truncation=True, max_length=128)
+                toks = {k: (v.to(device) if isinstance(v, torch.Tensor) else v) for k, v in raw_toks.items()}
+                _ = model(**toks)
 
         for h in hooks:
             h.remove()
 
         return {k: (sums[k] / max(counts[k], 1)) for k in sums}
-    
 
     base_acts = _collect_mean_inputs(neutral_prompts)
     targ_acts = _collect_mean_inputs(target_prompts)
@@ -348,11 +350,9 @@ def surgical_unlearn_concept(
         u = diff / norm_diff  # Единичный вектор направления концепта (in_features,)
 
         if isinstance(mod, VCoreLinear):
-            # Восстанавливаем матрицу весов, выполняем Rank-1 вычитание и переупаковываем
             if hasattr(mod, "_w_cache") and mod._w_cache is not None:
                 w = mod._w_cache.to(torch.float32)
             else:
-                from .quantizer import unpack_uint8_to_int4, unpack_uint8_to_ternary
                 num_elems = mod.out_features * mod.in_features
                 padded = ((num_elems + mod.group_size - 1) // mod.group_size) * mod.group_size
                 grid = (
@@ -375,7 +375,7 @@ def surgical_unlearn_concept(
                 mod.vcore_packed.copy_(packed_u8.to(mod.vcore_packed.device))
                 mod.vcore_scales.copy_(new_scales.to(mod.vcore_scales.dtype))
 
-            mod._w_cache = w_clean.to(mod.vcore_scales.dtype)
+            mod._w_cache = None
             edited_layers += 1
 
         elif isinstance(mod, torch.nn.Linear):
@@ -390,7 +390,7 @@ def surgical_unlearn_concept(
         "edited_layers": edited_layers,
         "strength": strength,
         "total_l1_energy_ablated": round(total_energy_removed, 4),
-    }
+        }
 @torch.no_grad()
 def map_cognitive_domains(
     model: torch.nn.Module,
@@ -434,9 +434,10 @@ def map_cognitive_domains(
         for l_name, mod in target_layers.items():
             hooks.append(mod.register_forward_hook(_make_hook(domain, f"{l_name}.weight")))
 
-        raw_toks = tokenizer(prompt_text, return_tensors="pt", truncation=True, max_length=64)
-        toks = {k: (v.to(device) if isinstance(v, torch.Tensor) else v) for k, v in raw_toks.items()}
-        _ = model(**toks)
+        with torch.no_grad():
+            raw_toks = tokenizer(prompt_text, return_tensors="pt", truncation=True, max_length=64)
+            toks = {k: (v.to(device) if isinstance(v, torch.Tensor) else v) for k, v in raw_toks.items()}
+            _ = model(**toks)
 
         for h in hooks:
             h.remove()
@@ -450,7 +451,7 @@ def map_cognitive_domains(
             d_val = responses[d_key].get(l_name, b_val)
             scores[d_key] = round((d_val - b_val) / b_val, 4)
 
-        best_domain = max(scores.items(), key=lambda x: x)[0]
+        best_domain = max(scores.items(), key=lambda x: x[1])[0]
         if scores[best_domain] <= 0.01:
             best_domain = "general"
 
@@ -460,8 +461,6 @@ def map_cognitive_domains(
         }
 
     return domain_map
-                    
-
 # =========================================================================
 # 3. ВИЗУАЛИЗАЦИЯ ЭНЕРГЕТИЧЕСКИХ ЯМ (ОПЦИОНАЛЬНО, ЕСЛИ УСТАНОВЛЕН MATPLOTLIB)
 # =========================================================================
@@ -520,4 +519,4 @@ def generate_resonance_plot(
     plt.savefig(save_path, facecolor="#0e1117", dpi=150, bbox_inches="tight")
     plt.close()
     return save_path
-    
+        
