@@ -394,7 +394,8 @@ def repack_safetensors_layerwise(
     out_tensors: Dict[str, torch.Tensor] = {}
 
     if target_vram_gb is not None:
-        max_rel_error = _estimate_max_rel_error_for_budget(state_dict, target_vram_gb, group_size, theta=theta)
+        est_err = _estimate_max_rel_error_for_budget(state_dict, target_vram_gb, group_size, theta=theta)
+        max_rel_error = min(max_rel_error, est_err)
 
     tomogram: Dict[str, Dict[str, Any]] = {}
     if use_tomography:
@@ -472,6 +473,9 @@ def repack_safetensors_layerwise(
             continue
 
         layer_max_err = max_rel_error
+        if any(tag in name for tag in (".o_proj.", ".down_proj.", ".q_proj.", ".k_proj.", ".v_proj.")):
+            layer_max_err = min(layer_max_err, 0.26)
+
         if use_tomography and name in tomogram:
             verdict = tomogram[name]["recommended_mode"]
             if verdict == "INT4_HIGH_PRECISION":
