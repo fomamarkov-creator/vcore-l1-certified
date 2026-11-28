@@ -424,23 +424,26 @@ class VCoreLinear(nn.Module):
                 out = out + self.bias.to(x.dtype)
             return out.reshape(*orig_shape[:-1], self.out_features)
 
-        if not hasattr(self, "_w_cache") or self._w_cache is None or self._w_cache.device != x.device:
-            num_elems = self.out_features * self.in_features
-            padded_elems = ((num_elems + self.group_size - 1) // self.group_size) * self.group_size
-            if self.bits == 2:
-                grid = unpack_uint8_to_ternary(self.vcore_packed, (padded_elems,)).to(x.device)
-            else:
-                grid = unpack_uint8_to_int4(self.vcore_packed, (padded_elems,)).to(x.device)
+        num_elems = self.out_features * self.in_features
+        padded_elems = ((num_elems + self.group_size - 1) // self.group_size) * self.group_size
+        if self.bits == 2:
+            grid = unpack_uint8_to_ternary(self.vcore_packed, (padded_elems,)).to(x.device)
+        else:
+            grid = unpack_uint8_to_int4(self.vcore_packed, (padded_elems,)).to(x.device)
 
-            scales = self.vcore_scales.to(torch.float32)
-            w_restored = (grid.reshape(-1, self.group_size) * scales.unsqueeze(1)).reshape(-1)[:num_elems].reshape(
-                self.out_features, self.in_features
-            )
-            self._w_cache = w_restored.to(x.dtype)
+        scales = self.vcore_scales.to(torch.float32)
+        w_restored = (
+            (grid.reshape(-1, self.group_size) * scales.unsqueeze(1))
+            .reshape(-1)[:num_elems]
+            .reshape(self.out_features, self.in_features)
+            .to(x.dtype)
+        )
+        del grid, scales
 
         bias_cast = self.bias.to(x.dtype) if self.bias is not None else None
-        out = F.linear(x_2d, self._w_cache, bias_cast)
+        out = F.linear(x_2d, w_restored, bias_cast)
         return out.reshape(*orig_shape[:-1], self.out_features)
+
 def inject_vcore_layers(
     model: nn.Module,
     state_dict: Dict[str, torch.Tensor],
@@ -567,7 +570,8 @@ def load_vcore_causal_lm(
         for mod in model.modules():
             if hasattr(mod, "rotary_emb") and hasattr(mod.rotary_emb, "inv_freq"):
                 if mod.rotary_emb.inv_freq.is_meta:
-                    mod.rotary_emb.__init__(config=config, device=device)
+                    mod.rotary_emb.__init__(config=config)
+                    mod.rotary_emb.to(device)
     else:
         model = model.to(device=device)
 
