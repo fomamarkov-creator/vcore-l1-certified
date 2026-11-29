@@ -102,4 +102,4 @@ def publish_vcore_to_hub(
         repo_type="model",
         commit_message="Upload V-CORE L1-Certified quantized model (Lean 4 verified)",
     )
-    return f"https://huggingface.co{repo_id}"
+    return f"https://huggingface.co{MarkovEfim}"
