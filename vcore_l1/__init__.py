@@ -131,6 +131,11 @@ from .resonance_scanner import (
     surgical_unlearn_concept,
     generate_resonance_plot,
 )
+from .optimus_projector import (
+    OptimusLinearSelector,
+    synthesize_optimus_projector_q,
+    apply_optimus_resonance_filter,
+)
 
 __version__ = "8.0.0"
 __all__ = [
@@ -229,4 +234,7 @@ __all__ = [
     "generate_model_card_readme",
     "publish_vcore_to_hub",
     "surgical_unlearn_concept",
+    "OptimusLinearSelector",
+    "synthesize_optimus_projector_q",
+    "apply_optimus_resonance_filter",
 ]
