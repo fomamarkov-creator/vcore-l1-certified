@@ -423,6 +423,12 @@ class VCoreLinear(nn.Module):
             if self.bias is not None:
                 out = out + self.bias.to(x.dtype)
             return out.reshape(*orig_shape[:-1], self.out_features)
+        if self.bits == 4 and getattr(self, "_cached_w_int4", None) is not None:
+            return F.linear(
+                x,
+                self._cached_w_int4,
+                self.bias.to(x.dtype) if self.bias is not None else None,
+            )
 
         num_elems = self.out_features * self.in_features
         padded_elems = ((num_elems + self.group_size - 1) // self.group_size) * self.group_size
@@ -438,6 +444,12 @@ class VCoreLinear(nn.Module):
             .reshape(self.out_features, self.in_features)
             .to(x.dtype)
         )
+        if self.bits == 4 and x.is_cuda and torch.cuda.mem_get_info(x.device)[0] > 2 * (1024 ** 3):
+            w_cache = w_restored
+            if self.vcore_perm is not None:
+                w_cache = w_cache[:, torch.argsort(self.vcore_perm.to(x.device))]
+            self._cached_w_int4 = w_cache
+
         del grid, scales
 
         bias_cast = self.bias.to(x.dtype) if self.bias is not None else None
