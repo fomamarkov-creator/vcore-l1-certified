@@ -189,11 +189,11 @@ Evaluated end-to-end on `Qwen/Qwen2.5-1.5B-Instruct` (`151,936` vocabulary logit
 
 Evaluated on the live `qwen2.5-7b-instruct-vcore-l1-v8.vcore` bundle (**5.60 GB**, **2.60× compression**) across language modeling, multi-step math, long-context retrieval, and code synthesis:
 
-![WikiText-2 Perplexity Comparison](vcore_wikitext_ppl.png)
+![WikiText-2 Perplexity Comparison](assets/vcore_wikitext_ppl.png)
 
-![V-CORE v8.0 Downstream Evaluation Benchmarks](vcore_downstream_eval.png)
+![V-CORE v8.0 Downstream Evaluation Benchmarks](assets/vcore_downstream_eval.png)
 
-![https://huggingface.co/MarkovEfim/Qwen2.5-7B-Instruct-V-CORE-L1-v8]
+[https://huggingface.co/MarkovEfim/Qwen2.5-7B-Instruct-V-CORE-L1-v8]
 
 | Benchmark | Split / Setup | Metric | V-CORE v8.0 (7B) | Key Takeaway |
 | :--- | :--- | :--- | :--- | :--- |
