@@ -661,11 +661,13 @@ def repack_sharded_model(
         "quantized_int4_layers": 0,
         "spherical_e8_layers": 0,
         "cross_layer_compensated": 0,
+        "optimus_filtered_layers": 0,
         "rolled_back_fp16_layers": 0,
         "orig_size_mb": 0.0,
         "packed_size_mb": 0.0,
         "total_l1_orig": 0.0,
         "total_l1_err": 0.0,
+        "optimus_filtered_layers": 0,
     }
 
     new_weight_map: Dict[str, str] = {}
@@ -711,6 +713,7 @@ def repack_sharded_model(
             "quantized_int4_layers",
             "spherical_e8_layers",
             "cross_layer_compensated",
+            "optimus_filtered_layers",
             "rolled_back_fp16_layers",
             "orig_size_mb",
             "packed_size_mb",
@@ -774,6 +777,7 @@ def repack_hf_hub_model(
         "quantized_int4_layers": 0,
         "spherical_e8_layers": 0,
         "cross_layer_compensated": 0,
+        "optimus_filtered_layers": 0,
         "rolled_back_fp16_layers": 0,
         "orig_size_mb": 0.0,
         "packed_size_mb": 0.0,
@@ -828,6 +832,7 @@ def repack_hf_hub_model(
                 "quantized_int4_layers",
                 "spherical_e8_layers",
                 "cross_layer_compensated",
+                "optimus_filtered_layers",
                 "rolled_back_fp16_layers",
                 "orig_size_mb",
                 "packed_size_mb",
