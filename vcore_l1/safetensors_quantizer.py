@@ -8,10 +8,38 @@ import shutil
 import tempfile
 from typing import Any, Dict, List, Optional, Tuple
 import torch
+from safetensors import safe_open
 from safetensors.torch import load_file, save_file
 from .cuda_quantizer import VCoreTernaryQuantizer, _weighted_median_1d
 from .v5_engine import apply_cross_layer_compensation, pack_spherical_code
 
+
+
+class LazySafeDict:
+    """Потоковая обёртка над safe_open (mmap), читающая тензоры по одному без загрузки всего шарда в RAM."""
+
+    def __init__(self, path: str):
+        self.f = safe_open(path, framework="pt", device="cpu")
+        self._keys = list(self.f.keys())
+
+    def keys(self):
+        return self._keys
+
+    def values(self):
+        return [self.f.get_tensor(k) for k in self._keys]
+
+    def items(self):
+        return [(k, self.f.get_tensor(k)) for k in self._keys]
+
+    def __contains__(self, k: str) -> bool:
+        return k in self._keys
+
+    def __len__(self) -> int:
+        return len(self._keys)
+
+    def __getitem__(self, k: str) -> torch.Tensor:
+        return self.f.get_tensor(k)
+        
 
 def pack_ternary_to_uint8(ternary_mask: torch.Tensor) -> Tuple[torch.Tensor, Tuple[int, ...]]:
     orig_shape = tuple(ternary_mask.shape)
@@ -390,7 +418,7 @@ def repack_safetensors_layerwise(
     **kwargs: Any,
 ) -> Dict[str, Any]:
     work_device = device or ("cuda" if torch.cuda.is_available() else "cpu")
-    state_dict = load_file(input_path)
+    state_dict = LazySafeDict(input_path)
     out_tensors: Dict[str, torch.Tensor] = {}
 
     if target_vram_gb is not None:
