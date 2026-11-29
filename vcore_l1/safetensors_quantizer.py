@@ -12,6 +12,7 @@ from safetensors import safe_open
 from safetensors.torch import load_file, save_file
 from .cuda_quantizer import VCoreTernaryQuantizer, _weighted_median_1d
 from .v5_engine import apply_cross_layer_compensation, pack_spherical_code
+from .optimus_projector import apply_optimus_resonance_filter
 
 
 
@@ -414,6 +415,10 @@ def repack_safetensors_layerwise(
     cross_layer_comp: bool = True,
     spherical_emb: bool = False,
     use_tomography: bool = False,
+    optimus_filter: bool = False,
+    optimus_alpha: float = 0.024,
+    optimus_theta: float = 1e-4,
+    optimus_qr: bool = False,
     progress_callback: Optional[Any] = None,
     **kwargs: Any,
 ) -> Dict[str, Any]:
@@ -439,6 +444,7 @@ def repack_safetensors_layerwise(
     spherical_layers = 0
     rolled_back_layers = 0
     compensated_layers = 0
+    optimus_layers = 0
 
     quant_cache: Dict[str, torch.Tensor] = {}
 
@@ -520,7 +526,18 @@ def repack_safetensors_layerwise(
             continue
 
         w_f32 = tensor.to(device=work_device, dtype=torch.float32)
-
+        
+        if optimus_filter:
+            w_f32, was_opt = apply_optimus_resonance_filter(
+                w_f32,
+                layer_name=name,
+                alpha=optimus_alpha,
+                theta=optimus_theta,
+                use_qr_projector=optimus_qr,
+            )
+            if was_opt:
+                optimus_layers += 1
+            
         if cross_layer_comp:
             src_name = None
             if name.endswith(".self_attn.o_proj.weight"):
@@ -603,6 +620,7 @@ def repack_safetensors_layerwise(
         "total_l1_orig": total_l1_orig,
         "total_l1_err": total_l1_err,
         "compression_ratio": total_orig_bytes / max(total_packed_bytes, 1),
+        "optimus_filtered_layers": optimus_layers,
 }
 
 def repack_sharded_model(
@@ -618,6 +636,10 @@ def repack_sharded_model(
     cross_layer_comp: bool = True,
     spherical_emb: bool = False,
     use_tomography: bool = False,
+    optimus_filter: bool = False,
+    optimus_alpha: float = 0.024,
+    optimus_theta: float = 1e-4,
+    optimus_qr: bool = False,
     progress_callback: Optional[Any] = None,
     **kwargs: Any,
 ) -> Dict[str, Any]:
@@ -679,6 +701,10 @@ def repack_sharded_model(
             spherical_emb=spherical_emb,
             use_tomography=use_tomography,
             progress_callback=_shard_cb if progress_callback else None,
+            optimus_filter=optimus_filter,
+            optimus_alpha=optimus_alpha,
+            optimus_theta=optimus_theta,
+            optimus_qr=optimus_qr,
         )
         for k in (
             "quantized_158bit_layers",
@@ -724,6 +750,11 @@ def repack_hf_hub_model(
     cross_layer_comp: bool = True,
     spherical_emb: bool = False,
     use_tomography: bool = False,
+    optimus_filter: bool = False,
+    optimus_alpha: float = 0.024,
+    optimus_theta: float = 1e-4,
+    optimus_qr: bool = False,
+
     progress_callback: Optional[Any] = None,
     **kwargs: Any,
 ) -> Dict[str, Any]:
@@ -787,6 +818,10 @@ def repack_hf_hub_model(
                 spherical_emb=spherical_emb,
                 use_tomography=use_tomography,
                 progress_callback=_hub_cb if progress_callback else None,
+                optimus_filter=optimus_filter,
+                optimus_alpha=optimus_alpha,
+                optimus_theta=optimus_theta,
+                optimus_qr=optimus_qr,
             )
             for k in (
                 "quantized_158bit_layers",
