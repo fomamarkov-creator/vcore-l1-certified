@@ -151,8 +151,14 @@ def find_optimal_resonant_scale(
     ratios = torch.linspace(0.15, 1.0, steps=num_candidates, device=blocks.device, dtype=blocks.dtype)
     cands = max_b * ratios.unsqueeze(0)
 
-    imp_matrix = compute_tensor_resonance_impedance(blocks, cands)
-    best_imp, best_idx = torch.min(imp_matrix, dim=1)
+    num_blocks = blocks.size(0)
+    best_imp = torch.empty(num_blocks, device=blocks.device, dtype=blocks.dtype)
+    best_idx = torch.empty(num_blocks, device=blocks.device, dtype=torch.long)
+    for start in range(0, num_blocks, 16384):
+        end = min(start + 16384, num_blocks)
+        bi, bx = torch.min(compute_tensor_resonance_impedance(blocks[start:end], cands[start:end]), dim=1)
+        best_imp[start:end] = bi
+        best_idx[start:end] = bx
     best_scale = torch.gather(cands, 1, best_idx.unsqueeze(1)).squeeze(1)
     return best_scale, best_imp
 
@@ -189,7 +195,18 @@ def scan_model_tomography(
             continue
         if tensor.numel() < 256:
             continue
-
+        if "embed_tokens" in name or "lm_head" in name:
+            tomogram[name] = {
+                "shape": tuple(tensor.shape),
+                "contrast_enabled": False,
+                "in_peak_ratio": 1.0,
+                "out_peak_ratio": 1.0,
+                "hot_heads": "N/A",
+                "mean_impedance": 1.0,
+                "hadamard_gain": 1.0,
+                "recommended_mode": "FP16_PROTECTED",
+            }
+            continue
         w = tensor.to(device=scan_dev, dtype=torch.float32)
         abs_w = torch.abs(w)
 
