@@ -116,6 +116,10 @@ Evaluated on real projection weights (`Qwen2.5-0.5B-Instruct`, `layers.0.mlp.gat
 | **Qwen/Qwen2.5-1.5B-Instruct** | 2,944.4 MB | 1,152.3 MB | 1,599.9 MB | **2.56×** | 10.63% | [MarkovEfim/Qwen2.5-1.5B-Instruct-V-CORE-L1-GGUF](https://huggingface.co/MarkovEfim/Qwen2.5-1.5B-Instruct-V-CORE-L1-GGUF) |
 | **Qwen/Qwen2.5-7B-Instruct** | 14,525.7 MB | 5,588.9 MB | 5,587.0 MB | **2.60×** | 10.66% | [MarkovEfim/Qwen2.5-7B-Instruct-V-CORE-L1-GGUF](https://huggingface.co/MarkovEfim/Qwen2.5-7B-Instruct-V-CORE-L1-GGUF) |
 
+| **Qwen/Qwen2.5-7B-Instruct (`.vcore` v8.0)** | 14,525.6 MB | 5,600.0 MB | — (native `.vcore`) | **2.60×** | 10.66% | [MarkovEfim/Qwen2.5-7B-Instruct-V-CORE-L1-v8](https://huggingface.co/MarkovEfim/Qwen2.5-7B-Instruct-V-CORE-L1-v8) |
+
+[(https://huggingface.co/MarkovEfim/Qwen2.5-7B-Instruct-V-CORE-L1-v8)]
+
 ### 4. Mathematical Fidelity & Native `llama.cpp` Evaluation
 
 Measured across all 151,936 vocabulary logits against the unquantized FP16 baseline (`Qwen/Qwen2.5-1.5B-Instruct`), and verified on multi-step mathematical reasoning (`Qwen/Qwen2.5-7B-Instruct` GGUF in `llama.cpp`):
