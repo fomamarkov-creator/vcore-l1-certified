@@ -38,7 +38,11 @@ def main():
     parser.add_argument("--push-to-hub", default=None, help="Опционально загрузить готовую модель на Hugging Face (user/model-vcore)")
     parser.add_argument("--token", default=None, help="Токен Hugging Face")
     parser.add_argument("--tomography", action="store_true", help="Включить многоканальный ЭМРТ-томограф весов для автоподбора режимов слоёв")
-
+    parser.add_argument("--optimus", action="store_true", help="Включить предварительную резонансную фильтрацию весов Optimus (alpha=0.024)")
+    parser.add_argument("--optimus-alpha", type=float, default=0.024, help="Коэффициент резонанса Optimus (по умолчанию 0.024)")
+    parser.add_argument("--optimus-theta", type=float, default=1e-4, help="Порог линейного селектора Optimus")
+    parser.add_argument("--optimus-qr", action="store_true", help="Дополнительно применить ортогональный QR-проектор Q (zeta=1.024)")
+    
     args = parser.parse_args()
 
     act_map = None
@@ -81,6 +85,10 @@ def main():
             cross_layer_comp=cross_layer,
             spherical_emb=args.spherical_emb,
             use_tomography=args.tomography,
+            optimus_filter=args.optimus,
+            optimus_alpha=args.optimus_alpha,
+            optimus_theta=args.optimus_theta,
+            optimus_qr=args.optimus_qr,
         )
     elif os.path.isdir(args.input):
         stats = repack_sharded_model(
@@ -95,6 +103,10 @@ def main():
             cross_layer_comp=cross_layer,
             spherical_emb=args.spherical_emb,
             use_tomography=args.tomography,
+            optimus_filter=args.optimus,
+            optimus_alpha=args.optimus_alpha,
+            optimus_theta=args.optimus_theta,
+            optimus_qr=args.optimus_qr,
         )
     else:
         stats = repack_safetensors_layerwise(
@@ -109,6 +121,10 @@ def main():
             cross_layer_comp=cross_layer,
             spherical_emb=args.spherical_emb,
             use_tomography=args.tomography,
+            optimus_filter=args.optimus,
+            optimus_alpha=args.optimus_alpha,
+            optimus_theta=args.optimus_theta,
+            optimus_qr=args.optimus_qr,
         )
 
     print("=== V-CORE L1-CERTIFIED COMPRESSION REPORT ===")
