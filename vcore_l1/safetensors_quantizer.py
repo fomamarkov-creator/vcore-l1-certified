@@ -547,6 +547,11 @@ def repack_safetensors_layerwise(
 
             if src_name is not None and src_name in state_dict and src_name in quant_cache:
                 w1_orig = state_dict[src_name].to(device=work_device, dtype=torch.float32)
+                if optimus_filter:
+                    w1_orig, _ = apply_optimus_resonance_filter(
+                        w1_orig, layer_name=src_name, alpha=optimus_alpha, theta=optimus_theta, use_qr_projector=optimus_qr
+                                    )
+                                    
                 w1_quant = quant_cache[src_name].to(device=work_device, dtype=torch.float32)
                 if w1_orig.shape == w_f32.shape:
                     w_f32, _ = apply_cross_layer_compensation(w1_orig, w1_quant, w_f32, dampening=0.5)
