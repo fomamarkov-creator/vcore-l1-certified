@@ -71,8 +71,11 @@ def apply_optimus_resonance_filter(
         w_work = torch.where(torch.abs(w_work) > theta, w_work, torch.zeros_like(w_work))
 
     if alpha != 0.0:
+        w_std = float(torch.std(w_work).item())
+        scale_factor = min(1.0, w_std / 0.24) if w_std > 0.0 else 1.0
+        eff_alpha = float(alpha) * scale_factor
         active = torch.abs(w_work) > 1e-5
-        res_shift = torch.sin(w_work * 3.141592653589793) * float(alpha)
+        res_shift = torch.sin(w_work * 3.141592653589793) * eff_alpha
         w_work = torch.where(active, w_work + res_shift, w_work)
 
     if use_qr_projector and w_work.size(1) <= 2048:
