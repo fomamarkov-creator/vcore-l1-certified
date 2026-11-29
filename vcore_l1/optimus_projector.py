@@ -1,7 +1,7 @@
 # Copyright (C) 2026 Efim Sergeevich Markov (ef.87@mail.ru)
 # Licensed under the GNU Affero General Public License v3.0 (AGPL-3.0).
 
-from typing import Optional,Tuple
+from typing import Optional, Tuple
 import torch
 import torch.nn as nn
 
@@ -47,6 +47,48 @@ def synthesize_optimus_projector_q(
 
 
 @torch.no_grad()
+def _select_best_layer_alpha(w: torch.Tensor, base_alpha: float) -> float:
+    """
+    Послойный поиск оптимального резонансного смещения (по аналогии с find_optimal_resonant_scale):
+    масштабирует base_alpha по std(W) (0.024 -> 0.0024 при std ~ 0.024) и выбирает
+    кандидата с минимальным относительным искажением дисперсии и пикового импеданса.
+    """
+    w_std = float(torch.std(w).item())
+    if w_std <= 1e-8 or base_alpha == 0.0:
+        return 0.0
+
+    # Авто-масштабирование: при std ~ 0.024 превращает 0.024 в 0.0024
+    alpha_0 = float(base_alpha) * min(1.0, w_std / 0.24)
+    active = torch.abs(w) > 1e-5
+    sin_term = torch.sin(w * 3.141592653589793)
+
+    orig_l1 = float(torch.sum(torch.abs(w)).item()) + 1e-8
+    orig_peak = float(torch.max(torch.abs(w)).item()) + 1e-8
+
+    best_alpha = 0.0
+    best_score = float("inf")
+
+    for mult in (0.5, 1.0, 1.5):
+        cand_a = alpha_0 * mult
+        w_cand = torch.where(active, w + sin_term * cand_a, w)
+        rel_l1_drift = float(torch.sum(torch.abs(w_cand - w)).item()) / orig_l1
+        new_peak = float(torch.max(torch.abs(w_cand)).item()) + 1e-8
+        peak_drift = abs(new_peak - orig_peak) / orig_peak
+
+        # Штрафуем слой, если относительный сдвиг превышает 4.5% (защита от порчи слоя)
+        if rel_l1_drift > 0.045 or peak_drift > 0.045:
+            continue
+
+        # Выбираем максимальный полезный резонанс в пределах безопасного коридора дрейфа
+        score = abs(rel_l1_drift - 0.024) + 0.5 * peak_drift
+        if score < best_score:
+            best_score = score
+            best_alpha = cand_a
+
+    return best_alpha
+
+
+@torch.no_grad()
 def apply_optimus_resonance_filter(
     w_f32: torch.Tensor,
     layer_name: str = "",
@@ -56,11 +98,11 @@ def apply_optimus_resonance_filter(
     zeta: float = 1.024,
 ) -> Tuple[torch.Tensor, bool]:
     """
-    Потоковый препроцессор Optimus (Теорема 7.1, золотое сечение alpha = 0.024):
-    1. Топологически изолирует norm, bias, embed_tokens и lm_head.
+    Потоковый самоадаптирующийся препроцессор Optimus:
+    1. Изолирует norm, bias, embed_tokens и lm_head.
     2. Применяет линейный селектор усечения |w| > theta.
-    3. Применяет некоммутативный резонансный сдвиг w + alpha * sin(pi * w) при |w| > 1e-5.
-    4. Опционально (для компактных матриц <= 2048) применяет ортогональный проектор Q.
+    3. Подбирает безопасное смещение alpha для каждого слоя индивидуально (с авто-обходом при риске порчи).
+    4. Опционально (для матриц <= 2048) применяет ортогональный проектор Q.
     """
     lname = layer_name.lower()
     if w_f32.ndim != 2 or any(tag in lname for tag in ("norm", "embed", "bias", "lm_head")):
@@ -70,17 +112,15 @@ def apply_optimus_resonance_filter(
     if theta > 0.0:
         w_work = torch.where(torch.abs(w_work) > theta, w_work, torch.zeros_like(w_work))
 
-    if alpha != 0.0:
-        w_std = float(torch.std(w_work).item())
-        scale_factor = min(1.0, w_std / 0.24) if w_std > 0.0 else 1.0
-        eff_alpha = float(alpha) * scale_factor
+    best_alpha = _select_best_layer_alpha(w_work, alpha)
+    if best_alpha != 0.0:
         active = torch.abs(w_work) > 1e-5
-        res_shift = torch.sin(w_work * 3.141592653589793) * eff_alpha
+        res_shift = torch.sin(w_work * 3.141592653589793) * best_alpha
         w_work = torch.where(active, w_work + res_shift, w_work)
 
     if use_qr_projector and w_work.size(1) <= 2048:
         q_mat = synthesize_optimus_projector_q(w_work.size(1), zeta=zeta, device=w_work.device)
         w_work = w_work @ q_mat
 
-    return w_work, True
-  
+    return w_work, (best_alpha != 0.0 or theta > 0.0)
+    
