@@ -1,7 +1,6 @@
 ![V-CORE L1 Banner](assets/vcore_engine_banner.png)
 
-[![CI](../../actions/workflows/ci.yml/badge.svg)](../../actions/workflows/ci.yml)
-[![DOI]([https://zenodo.org]([https://doi.org/10.5281/zenodo.24527692)]
+[![DOI](https://zenodo.org)]([https://doi.org](https://doi.org/10.5281/zenodo.24527692))
 
 # V-CORE (ℓ₁)-Certified v4.0: Sub-1-Bit Lattice (Λ₃₂ / Λ₂₄ / E₈ / D₄), LUT Kernels & Verified GPU/CPU Quantization Engine
 
