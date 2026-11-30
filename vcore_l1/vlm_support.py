@@ -22,8 +22,8 @@ def repack_vlm_model(
     spherical_emb: bool = True,
 ) -> Dict[str, float]:
     """
-    Специализированный упаковщик для Vision-Language моделей (Qwen2.5-VL / Qwen3-VL / LLaVA):
-    - Визуальный энкодер (`visual.*`) сжимается гиперболическими сферическими кодами E₈ (~1.0 b/w)
+    Специализированный упаковщик для Vision-Language моделей (Qwen2.5-VL / Qwen3-VL / LLaVA / IBM Granite Docling):
+    - Визуальный энкодер (`visual.*`, `vision_tower.*`, `vision_model.*`) сжимается гиперболическими сферическими кодами E₈ (~1.0 b/w)
       для сохранения геометрической точности патчей изображений;
     - Языковая модель сжимается каскадом 1.58-bit / INT4 с межслойной компенсацией кривизны.
     """
@@ -54,7 +54,7 @@ def repack_vlm_model(
         vision_packed: Dict[str, torch.Tensor] = {}
 
         for k, t in sd.items():
-            if ("visual." in k or "vision_tower." in k) and t.is_floating_point() and t.ndim == 2 and t.numel() >= 64 and spherical_vision:
+            if ("visual." in k or "vision_tower." in k or "vision_model." in k) and t.is_floating_point() and t.ndim == 2 and t.numel() >= 64 and spherical_vision:
                 w_f32 = t.to(device=work_device, dtype=torch.float32)
                 sp_idx, sp_rad, orig_shape, _ = pack_spherical_code(
                     w_f32, lattice="e8", hyperbolic_poincare=True
@@ -114,7 +114,7 @@ def repack_vlm_model(
 
 
 class VCoreModelForVision2Seq:
-    """Загрузчик сжатых мультимодальных моделей (Qwen2.5-VL / Qwen3-VL / LLaVA)."""
+    """Загрузчик сжатых мультимодальных моделей (Qwen2.5-VL / Qwen3-VL / LLaVA / IBM Granite Docling)."""
 
     @staticmethod
     def from_vcore_pretrained(
@@ -135,4 +135,4 @@ class VCoreModelForVision2Seq:
 
         model = inject_vcore_layers(model, merged_sd, integer_only=integer_only)
         return model.to(device=device, dtype=dtype).eval()
-          
+                
