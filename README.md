@@ -1,7 +1,8 @@
 [![CI](../../actions/workflows/ci.yml/badge.svg)](../../actions/workflows/ci.yml)
 [![DOI](https://zenodo.org)](https://doi.org/10.5281/zenodo.24527692)
 
-![V-CORE L1 Banner](https://github.com/fomamarkov-creator/vcore-l1-certified/blob/main/assets/vcore_banner.svg)
+![V-CORE L1 Banner](assets/vcore_banner.svg)
+
 
 * **Lean Core:** `l1-projection-complexity-lean4` (`v8.0.0` — **27 Verified Modules**, `0 sorry`s)
 * **Toolchain:** Lean `v4.37.0-rc1` 
