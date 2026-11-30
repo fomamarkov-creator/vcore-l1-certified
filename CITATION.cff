@@ -1,0 +1,13 @@
+cff-version: 1.2.0
+message: "If you use V-CORE (l1)-Certified in your research or software, please cite it as below."
+title: "V-CORE (l1)-Certified: Formally Verified Sub-1-Bit Lattice Quantization and l1 Metric Projection Complexity in Lean 4"
+authors:
+  - family-names: "Markov"
+    given-names: "Efim Sergeevich"
+    orcid ID: "0009-0005-2235-5464"
+    orcid: "https://orcid.org"
+version: "8.0.0"
+doi: "10.5281/zenodo.24527692"
+date-released: "2026-01-01"
+license: "AGPL-3.0"
+repository-code: "https://github.com/fomamarkov-creator/vcore-l1-certified"
