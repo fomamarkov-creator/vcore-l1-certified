@@ -1,7 +1,7 @@
 [![CI](../../actions/workflows/ci.yml/badge.svg)](../../actions/workflows/ci.yml)
 [![DOI](https://zenodo.org)](https://doi.org/10.5281/zenodo.24527692)
 
-![V-CORE L1 Banner](assets/vcore_banner.svg)
+![V-CORE L1 Banner](assets/vcore_banner.png)
 
 
 * **Lean Core:** `l1-projection-complexity-lean4` (`v8.0.0` — **27 Verified Modules**, `0 sorry`s)
