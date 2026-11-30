@@ -1,6 +1,6 @@
 ![V-CORE L1 Banner](assets/vcore_engine_banner.png)
 
-[![Lean CI](../../actions/workflows/lean_action_ci.yml/badge.svg)](../../.github/workflows/ci.yml)
+<a href="https://github.com"><img src="https://github.com/workflows/ci.yml/badge.svg"></a>
 
 [![Lean 4 Verified](https://shields.io)](https://github.com/fomamarkov-creator/l1-projection-complexity-lean4)
 
