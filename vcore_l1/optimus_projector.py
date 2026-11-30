@@ -1,9 +1,18 @@
 # Copyright (C) 2026 Efim Sergeevich Markov (ef.87@mail.ru)
 # Licensed under the GNU Affero General Public License v3.0 (AGPL-3.0).
 
-from typing import Optional, Tuple
+import gc
+import re
+from typing import List, Optional, Set, Tuple
 import torch
 import torch.nn as nn
+
+
+DEFAULT_3DOMAIN_CALIBRATION_TEXTS = [
+    "Python code optimization requires understanding CUDA layout and memory blocks.",
+    "The old library was quiet, filled with the scent of ancient books and forgotten stories.",
+    "Human consciousness stems from complex neurological patterns and structural resonance.",
+]
 
 
 class OptimusLinearSelector(nn.Module):
@@ -83,7 +92,6 @@ def _optimus_v6_resonant_microclip(
     best_g = g_orig.clone()
     changed = False
 
-    # Шаг 1: Резонансный микро-клиппинг по декадам (0.00024 -> 0.0024 -> 0.024)
     a0 = abs(float(base_alpha)) if base_alpha != 0.0 else 0.024
     for step in (a0 * 0.01, a0 * 0.1, a0):
         if step >= 0.05:
@@ -100,7 +108,6 @@ def _optimus_v6_resonant_microclip(
             best_g = torch.where(improved.unsqueeze(-1), g_clip, best_g)
             changed = True
 
-    # Шаг 2: Фазовый резонанс на частоте сетки квантования sin(2 * pi * w / delta)
     if base_alpha != 0.0:
         cur_amax = torch.amax(torch.abs(best_g), dim=-1, keepdim=True).clamp(min=1e-8)
         delta = cur_amax / 7.0
@@ -120,6 +127,11 @@ def _optimus_v6_resonant_microclip(
                 changed = True
 
     return best_g.view(rows, -1)[:, :cols], changed
+def _extract_block_index(layer_name: str) -> Optional[int]:
+    match = re.search(r"(?:^|\.)layers\.(\d+)(?:\.|$)", layer_name)
+    if match:
+        return int(match.group(1))
+    return None
 
 
 @torch.no_grad()
@@ -130,10 +142,11 @@ def apply_optimus_resonance_filter(
     theta: float = 1e-4,
     use_qr_projector: bool = False,
     zeta: float = 1.024,
+    allowed_blocks: Optional[Set[int]] = None,
 ) -> Tuple[torch.Tensor, bool]:
     """
     Потоковый препроцессор Optimus v6 (Resonant Micro-Clipping 0.024/0.0024 + Grid-Locked Resonance):
-    1. Изолирует norm, bias, embed_tokens и lm_head.
+    1. Изолирует norm, bias, embed_tokens и lm_head, а также блоки, отклонённые 3-доменной калибровкой.
     2. Применяет линейный селектор усечения |w| > theta.
     3. Выполняет декадный микро-клиппинг (0.00024 / 0.0024 / 0.024) с двойной защитой выбросов
        и фазовый резонанс на сетке INT4.
@@ -142,6 +155,11 @@ def apply_optimus_resonance_filter(
     lname = layer_name.lower()
     if w_f32.ndim != 2 or any(tag in lname for tag in ("norm", "embed", "bias", "lm_head")):
         return w_f32, False
+
+    if allowed_blocks is not None:
+        b_idx = _extract_block_index(layer_name)
+        if b_idx is not None and b_idx not in allowed_blocks:
+            return w_f32, False
 
     w_work = w_f32
     if theta > 0.0:
@@ -154,4 +172,109 @@ def apply_optimus_resonance_filter(
         w_work = w_work @ q_mat
 
     return w_work, (opt_applied or theta > 0.0)
-    
+
+
+@torch.no_grad()
+def select_optimus_blocks_3domain(
+    model_path_or_repo: str,
+    alpha: float = 0.024,
+    theta: float = 1e-4,
+    use_qr_projector: bool = False,
+    zeta: float = 1.024,
+    token: Optional[str] = None,
+    texts: Optional[List[str]] = None,
+) -> Set[int]:
+    """
+    Трёхдоменная селективная калибровка с откатом (Код / Литература / Философия):
+    прогоняет каждый блок layers[i] с фильтром Optimus v6, фиксирует блок ТОЛЬКО если
+    средний Loss по 3 доменам строго снизился (new_loss < best_loss), иначе откатывает.
+    Возвращает множество индексов принятых блоков.
+    """
+    from transformers import AutoModelForCausalLM, AutoTokenizer
+
+    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    dtype = torch.float16 if device.type == "cuda" else torch.float32
+
+    print(f"[CALIBRATE] Загрузка модели для 3-доменной проверки блоков ({device.type.upper()})...")
+    tokenizer = AutoTokenizer.from_pretrained(model_path_or_repo, token=token, trust_remote_code=True)
+    model = AutoModelForCausalLM.from_pretrained(
+        model_path_or_repo,
+        torch_dtype=dtype,
+        device_map="auto" if device.type == "cuda" else None,
+        token=token,
+        trust_remote_code=True,
+    )
+    if device.type != "cuda":
+        model.to(device)
+    model.eval()
+
+    cal_texts = texts or DEFAULT_3DOMAIN_CALIBRATION_TEXTS
+    inputs_list = []
+    for t in cal_texts:
+        enc = tokenizer(t, return_tensors="pt").to(device)
+        enc["labels"] = enc["input_ids"].clone()
+        inputs_list.append(enc)
+
+    def _eval_avg_loss() -> float:
+        total = 0.0
+        for ins in inputs_list:
+            total += float(model(**ins).loss.item())
+        return total / len(inputs_list)
+
+    start_loss = _eval_avg_loss()
+    best_loss = start_loss
+    accepted_blocks: Set[int] = set()
+    print(f"[CALIBRATE] Базовый 3-доменный Loss: {start_loss:.4f}")
+
+    layers = getattr(getattr(model, "model", model), "layers", None)
+    if layers is not None:
+        for idx, block in enumerate(layers):
+            linear_mods = {
+                name: mod
+                for name, mod in block.named_modules()
+                if isinstance(mod, nn.Linear)
+                and not any(tag in name.lower() for tag in ("norm", "embed", "bias", "lm_head"))
+            }
+            if not linear_mods:
+                continue
+
+            backups = {name: mod.weight.data.clone() for name, mod in linear_mods.items()}
+
+            for name, mod in linear_mods.items():
+                w_orig = mod.weight.data
+                w_f32 = w_orig.detach().to(torch.float32)
+                w_filt, changed = apply_optimus_resonance_filter(
+                    w_f32,
+                    layer_name=f"layers.{idx}.{name}",
+                    alpha=alpha,
+                    theta=theta,
+                    use_qr_projector=use_qr_projector,
+                    zeta=zeta,
+                )
+                if changed:
+                    w_orig.copy_(w_filt.to(w_orig.dtype))
+
+            new_loss = _eval_avg_loss()
+            if new_loss < best_loss:
+                best_loss = new_loss
+                accepted_blocks.add(idx)
+                print(f"[CALIBRATE] Блок {idx:02d}: [УСПЕХ] Loss -> {best_loss:.4f}")
+            else:
+                for name, orig_w in backups.items():
+                    linear_mods[name].weight.data.copy_(orig_w)
+                print(f"[CALIBRATE] Блок {idx:02d}: [ОТКАТ] (Loss {new_loss:.4f} >= {best_loss:.4f})")
+
+            del backups
+
+    print(
+        f"[CALIBRATE] Итог: принято блоков = {len(accepted_blocks)}/{len(layers) if layers is not None else 0} "
+        f"| Loss: {start_loss:.4f} -> {best_loss:.4f} | Принятые: {sorted(accepted_blocks)}"
+    )
+
+    del model, tokenizer, inputs_list
+    gc.collect()
+    if torch.cuda.is_available():
+        torch.cuda.empty_cache()
+
+    return accepted_blocks
+        
