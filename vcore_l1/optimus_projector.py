@@ -47,57 +47,72 @@ def synthesize_optimus_projector_q(
 
 
 @torch.no_grad()
-def _simulate_int4_l1_error_per_row(w_orig: torch.Tensor, w_cand: torch.Tensor, group_size: int = 32) -> torch.Tensor:
+def _optimus_v4_group_preconditioner(
+    w: torch.Tensor,
+    base_alpha: float = 0.024,
+    group_size: int = 32,
+) -> Tuple[torch.Tensor, bool]:
     """
-    Быстрая поканальная (per-row) симуляция группового INT4 квантования:
-    возвращает вектор L1-ошибки [out_features] между исходным w_orig и деквантованным w_cand.
+    Optimus v4 — погрупповое (per-group) предыскажение на сетке INT4:
+    1. Для каждой группы из 32 весов подбирает оптимальный клиппинг пиков gamma in {1.0, 0.95, 0.90, 0.85},
+       минимизирующий суммарную L1-ошибку деквантизации группы (включая штраф за обрезку выброса).
+    2. Применяет фазово-согласованный синус-резонанс на частоте сетки квантования sin(2*pi*w / delta),
+       который притягивает пограничные значения с полуцелых порогов к центрам узлов INT4.
+    3. Гарантирует строгое монотонное улучшение: каждая группа обновляется только если
+       итоговая L1-ошибка строго меньше, чем у чистого INT4 без фильтра.
     """
-    rows, cols = w_cand.shape
+    rows, cols = w.shape
     pad = (group_size - (cols % group_size)) % group_size
-    if pad > 0:
-        w_p = torch.nn.functional.pad(w_cand, (0, pad))
-    else:
-        w_p = w_cand
+    w_p = torch.nn.functional.pad(w, (0, pad)) if pad > 0 else w
 
-    g = w_p.view(rows, -1, group_size)
-    amax = torch.amax(torch.abs(g), dim=-1, keepdim=True).clamp(min=1e-8)
-    scale = amax / 7.0
-    q = torch.clamp(torch.round(g / scale), -8.0, 7.0)
-    deq = (q * scale).view(rows, -1)[:, :cols]
-    return torch.sum(torch.abs(w_orig - deq), dim=1)
+    # g_orig: [rows, num_groups, group_size]
+    g_orig = w_p.view(rows, -1, group_size)
+    raw_amax = torch.amax(torch.abs(g_orig), dim=-1, keepdim=True).clamp(min=1e-8)
 
+    # Эталонная L1-ошибка чистого INT4 без фильтра (для монотонной гарантии)
+    raw_scale = raw_amax / 7.0
+    raw_deq = torch.clamp(torch.round(g_orig / raw_scale), -8.0, 7.0) * raw_scale
+    best_err = torch.sum(torch.abs(g_orig - raw_deq), dim=-1)  # [rows, num_groups]
+    best_g = g_orig.clone()
+    changed = False
 
-@torch.no_grad()
-def _select_per_row_resonant_alpha(w: torch.Tensor, base_alpha: float, group_size: int = 32) -> torch.Tensor:
-    """
-    Поканальный (per-row) замкнутый подбор резонансного смещения Optimus:
-    для каждой строки матрицы независимо выбирает коэффициент из сетки
-    {0.0, 0.25, 0.5, 1.0, 1.5} * alpha_row, который реально снижает L1-ошибку
-    после группового INT4 квантования.
-    """
-    rows = w.size(0)
-    if base_alpha == 0.0:
-        return torch.zeros((rows, 1), device=w.device, dtype=w.dtype)
+    # Шаг 1: Погрупповой поиск оптимального порога клиппинга gamma (AWQ/GPTQ-style без калибровки)
+    for gamma in (0.95, 0.90, 0.85):
+        bound = raw_amax * gamma
+        g_clip = torch.clamp(g_orig, -bound, bound)
+        scale = bound / 7.0
+        deq = torch.clamp(torch.round(g_clip / scale), -8.0, 7.0) * scale
+        err = torch.sum(torch.abs(g_orig - deq), dim=-1)
+        improved = err < best_err
+        if torch.any(improved):
+            best_err = torch.where(improved, err, best_err)
+            best_g = torch.where(improved.unsqueeze(-1), g_clip, best_g)
+            changed = True
 
-    row_std = torch.std(w, dim=1, keepdim=True)
-    alpha_row = float(base_alpha) * torch.clamp(row_std / 0.24, max=1.0)
-    alpha_row = torch.where(row_std > 1e-8, alpha_row, torch.zeros_like(alpha_row))
+    # Шаг 2: Фазовый резонанс на частоте сетки квантования sin(2 * pi * w / delta)
+    if base_alpha != 0.0:
+        cur_amax = torch.amax(torch.abs(best_g), dim=-1, keepdim=True).clamp(min=1e-8)
+        delta = cur_amax / 7.0
+        active = torch.abs(best_g) > 1e-5
+        # Волна имеет нули в центрах уровней k*delta и максимумы на полуцелых порогах (k + 0.5)*delta
+        grid_wave = torch.sin((2.0 * 3.141592653589793 * best_g) / delta)
+        # Масштабируем амплитуду волны относительно шага сетки delta
+        alpha_norm = min(0.35, abs(float(base_alpha)) * 6.0)
 
-    active = torch.abs(w) > 1e-5
-    sin_term = torch.sin(w * 3.141592653589793)
+        for mult in (0.25, 0.5, 1.0, 1.5):
+            shift = grid_wave * (delta * alpha_norm * mult)
+            g_cand = torch.where(active, best_g + shift, best_g)
+            scale = torch.amax(torch.abs(g_cand), dim=-1, keepdim=True).clamp(min=1e-8) / 7.0
+            deq = torch.clamp(torch.round(g_cand / scale), -8.0, 7.0) * scale
+            err = torch.sum(torch.abs(g_orig - deq), dim=-1)
+            improved = err < best_err
+            if torch.any(improved):
+                best_err = torch.where(improved, err, best_err)
+                best_g = torch.where(improved.unsqueeze(-1), g_cand, best_g)
+                changed = True
 
-    best_alpha = torch.zeros_like(alpha_row)
-    best_err = _simulate_int4_l1_error_per_row(w, w, group_size=group_size)
-
-    for mult in (0.25, 0.5, 1.0, 1.5):
-        cand_a = alpha_row * mult
-        w_cand = torch.where(active, w + sin_term * cand_a, w)
-        cand_err = _simulate_int4_l1_error_per_row(w, w_cand, group_size=group_size)
-        improved = cand_err < best_err
-        best_err = torch.where(improved, cand_err, best_err)
-        best_alpha = torch.where(improved.unsqueeze(1), cand_a, best_alpha)
-
-    return best_alpha
+    w_out = best_g.view(rows, -1)[:, :cols]
+    return w_out, changed
 
 
 @torch.no_grad()
@@ -110,38 +125,25 @@ def apply_optimus_resonance_filter(
     zeta: float = 1.024,
 ) -> Tuple[torch.Tensor, bool]:
     """
-    Поканальный INT4-замкнутый препроцессор Optimus v3:
+    Потоковый погрупповой препроцессор Optimus v4 (Data-Free Grid-Locked Resonance):
     1. Изолирует norm, bias, embed_tokens и lm_head.
-    2. Применяет мягкое подавление экстремальных выбросов (> 4.5 * row_std) для стабилизации INT4 scale.
-    3. Применяет линейный селектор усечения |w| > theta.
-    4. Подбирает оптимальное резонансное смещение для КАЖДОЙ строки матрицы по минимуму реальной ошибки INT4.
+    2. Применяет линейный селектор усечения |w| > theta.
+    3. Выполняет погрупповую оптимизацию клиппинга и фазовый резонанс на сетке INT4.
+    4. Опционально применяет ортогональный проектор Q (для матриц <= 2048).
     """
     lname = layer_name.lower()
     if w_f32.ndim != 2 or any(tag in lname for tag in ("norm", "embed", "bias", "lm_head")):
         return w_f32, False
 
     w_work = w_f32
-
-    # 1. Мягкая защита от одиночных выбросов, растягивающих шаг квантования группы
-    row_std = torch.std(w_work, dim=1, keepdim=True).clamp(min=1e-8)
-    clip_bound = 4.5 * row_std
-    w_work = torch.clamp(w_work, -clip_bound, clip_bound)
-
-    # 2. Жесткое усечение подпорогового шума
     if theta > 0.0:
         w_work = torch.where(torch.abs(w_work) > theta, w_work, torch.zeros_like(w_work))
 
-    # 3. Поканальный подбор резонанса, гарантированно снижающий ошибку INT4
-    best_alpha_vec = _select_per_row_resonant_alpha(w_work, alpha, group_size=32)
-    applied = bool(torch.any(best_alpha_vec != 0.0).item())
-    if applied:
-        active = torch.abs(w_work) > 1e-5
-        res_shift = torch.sin(w_work * 3.141592653589793) * best_alpha_vec
-        w_work = torch.where(active, w_work + res_shift, w_work)
+    w_work, opt_applied = _optimus_v4_group_preconditioner(w_work, base_alpha=alpha, group_size=32)
 
     if use_qr_projector and w_work.size(1) <= 2048:
         q_mat = synthesize_optimus_projector_q(w_work.size(1), zeta=zeta, device=w_work.device)
         w_work = w_work @ q_mat
 
-    return w_work, (applied or theta > 0.0)
-                                   
+    return w_work, (opt_applied or theta > 0.0)
+    
