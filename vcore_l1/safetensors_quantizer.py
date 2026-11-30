@@ -6,7 +6,7 @@ import json
 import os
 import shutil
 import tempfile
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Set, Tuple
 import torch
 from safetensors import safe_open
 from safetensors.torch import load_file, save_file
@@ -419,6 +419,7 @@ def repack_safetensors_layerwise(
     optimus_alpha: float = 0.024,
     optimus_theta: float = 1e-4,
     optimus_qr: bool = False,
+    optimus_allowed_blocks: Optional[Set[int]] = None,
     progress_callback: Optional[Any] = None,
     **kwargs: Any,
 ) -> Dict[str, Any]:
@@ -534,6 +535,7 @@ def repack_safetensors_layerwise(
                 alpha=optimus_alpha,
                 theta=optimus_theta,
                 use_qr_projector=optimus_qr,
+                allowed_blocks=optimus_allowed_blocks,
             )
             if was_opt:
                 optimus_layers += 1
@@ -549,8 +551,14 @@ def repack_safetensors_layerwise(
                 w1_orig = state_dict[src_name].to(device=work_device, dtype=torch.float32)
                 if optimus_filter:
                     w1_orig, _ = apply_optimus_resonance_filter(
-                        w1_orig, layer_name=src_name, alpha=optimus_alpha, theta=optimus_theta, use_qr_projector=optimus_qr
-                                    )
+                        w1_orig,
+                        layer_name=src_name,
+                        alpha=optimus_alpha,
+                        theta=optimus_theta,
+                        use_qr_projector=optimus_qr,
+                        allowed_blocks=optimus_allowed_blocks,
+                    )
+
                                     
                 w1_quant = quant_cache[src_name].to(device=work_device, dtype=torch.float32)
                 if w1_orig.shape == w_f32.shape:
@@ -645,6 +653,7 @@ def repack_sharded_model(
     optimus_alpha: float = 0.024,
     optimus_theta: float = 1e-4,
     optimus_qr: bool = False,
+    optimus_allowed_blocks: Optional[Set[int]] = None,
     progress_callback: Optional[Any] = None,
     **kwargs: Any,
 ) -> Dict[str, Any]:
@@ -712,6 +721,7 @@ def repack_sharded_model(
             optimus_alpha=optimus_alpha,
             optimus_theta=optimus_theta,
             optimus_qr=optimus_qr,
+            optimus_allowed_blocks=optimus_allowed_blocks,
         )
         for k in (
             "quantized_158bit_layers",
@@ -762,6 +772,7 @@ def repack_hf_hub_model(
     optimus_alpha: float = 0.024,
     optimus_theta: float = 1e-4,
     optimus_qr: bool = False,
+    optimus_allowed_blocks: Optional[Set[int]] = None,
 
     progress_callback: Optional[Any] = None,
     **kwargs: Any,
@@ -831,6 +842,7 @@ def repack_hf_hub_model(
                 optimus_alpha=optimus_alpha,
                 optimus_theta=optimus_theta,
                 optimus_qr=optimus_qr,
+                optimus_allowed_blocks=optimus_allowed_blocks,
             )
             for k in (
                 "quantized_158bit_layers",
