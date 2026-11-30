@@ -31,7 +31,7 @@ def synthesize_optimus_projector_q(
 ) -> torch.Tensor:
     """
     Синтезирует ортогональный проектор Q = (I - q @ q.T) * zeta (Optimus v146)
-    на чистом PyTorch (CUDA / MPS / CPU) без зависимости от CuPy.
+    на чистом PyTorch без зависимости от CuPy.
     """
     if dim_m is None or dim_m >= dim_n:
         dim_m = max(1, dim_n // 2)
@@ -47,43 +47,55 @@ def synthesize_optimus_projector_q(
 
 
 @torch.no_grad()
-def _select_best_layer_alpha(w: torch.Tensor, base_alpha: float) -> float:
+def _simulate_int4_l1_error_per_row(w_orig: torch.Tensor, w_cand: torch.Tensor, group_size: int = 32) -> torch.Tensor:
     """
-    Послойный поиск оптимального резонансного смещения (по аналогии с find_optimal_resonant_scale):
-    масштабирует base_alpha по std(W) (0.024 -> 0.0024 при std ~ 0.024) и выбирает
-    кандидата с минимальным относительным искажением дисперсии и пикового импеданса.
+    Быстрая поканальная (per-row) симуляция группового INT4 квантования:
+    возвращает вектор L1-ошибки [out_features] между исходным w_orig и деквантованным w_cand.
     """
-    w_std = float(torch.std(w).item())
-    if w_std <= 1e-8 or base_alpha == 0.0:
-        return 0.0
+    rows, cols = w_cand.shape
+    pad = (group_size - (cols % group_size)) % group_size
+    if pad > 0:
+        w_p = torch.nn.functional.pad(w_cand, (0, pad))
+    else:
+        w_p = w_cand
 
-    # Авто-масштабирование: при std ~ 0.024 превращает 0.024 в 0.0024
-    alpha_0 = float(base_alpha) * min(1.0, w_std / 0.24)
+    g = w_p.view(rows, -1, group_size)
+    amax = torch.amax(torch.abs(g), dim=-1, keepdim=True).clamp(min=1e-8)
+    scale = amax / 7.0
+    q = torch.clamp(torch.round(g / scale), -8.0, 7.0)
+    deq = (q * scale).view(rows, -1)[:, :cols]
+    return torch.sum(torch.abs(w_orig - deq), dim=1)
+
+
+@torch.no_grad()
+def _select_per_row_resonant_alpha(w: torch.Tensor, base_alpha: float, group_size: int = 32) -> torch.Tensor:
+    """
+    Поканальный (per-row) замкнутый подбор резонансного смещения Optimus:
+    для каждой строки матрицы независимо выбирает коэффициент из сетки
+    {0.0, 0.25, 0.5, 1.0, 1.5} * alpha_row, который реально снижает L1-ошибку
+    после группового INT4 квантования.
+    """
+    rows = w.size(0)
+    if base_alpha == 0.0:
+        return torch.zeros((rows, 1), device=w.device, dtype=w.dtype)
+
+    row_std = torch.std(w, dim=1, keepdim=True)
+    alpha_row = float(base_alpha) * torch.clamp(row_std / 0.24, max=1.0)
+    alpha_row = torch.where(row_std > 1e-8, alpha_row, torch.zeros_like(alpha_row))
+
     active = torch.abs(w) > 1e-5
     sin_term = torch.sin(w * 3.141592653589793)
 
-    orig_l1 = float(torch.sum(torch.abs(w)).item()) + 1e-8
-    orig_peak = float(torch.max(torch.abs(w)).item()) + 1e-8
+    best_alpha = torch.zeros_like(alpha_row)
+    best_err = _simulate_int4_l1_error_per_row(w, w, group_size=group_size)
 
-    best_alpha = 0.0
-    best_score = float("inf")
-
-    for mult in (0.5, 1.0, 1.5):
-        cand_a = alpha_0 * mult
+    for mult in (0.25, 0.5, 1.0, 1.5):
+        cand_a = alpha_row * mult
         w_cand = torch.where(active, w + sin_term * cand_a, w)
-        rel_l1_drift = float(torch.sum(torch.abs(w_cand - w)).item()) / orig_l1
-        new_peak = float(torch.max(torch.abs(w_cand)).item()) + 1e-8
-        peak_drift = abs(new_peak - orig_peak) / orig_peak
-
-        # Штрафуем слой, если относительный сдвиг превышает 4.5% (защита от порчи слоя)
-        if rel_l1_drift > 0.045 or peak_drift > 0.045:
-            continue
-
-        # Выбираем максимальный полезный резонанс в пределах безопасного коридора дрейфа
-        score = abs(rel_l1_drift - 0.024) + 0.5 * peak_drift
-        if score < best_score:
-            best_score = score
-            best_alpha = cand_a
+        cand_err = _simulate_int4_l1_error_per_row(w, w_cand, group_size=group_size)
+        improved = cand_err < best_err
+        best_err = torch.where(improved, cand_err, best_err)
+        best_alpha = torch.where(improved.unsqueeze(1), cand_a, best_alpha)
 
     return best_alpha
 
@@ -98,29 +110,38 @@ def apply_optimus_resonance_filter(
     zeta: float = 1.024,
 ) -> Tuple[torch.Tensor, bool]:
     """
-    Потоковый самоадаптирующийся препроцессор Optimus:
+    Поканальный INT4-замкнутый препроцессор Optimus v3:
     1. Изолирует norm, bias, embed_tokens и lm_head.
-    2. Применяет линейный селектор усечения |w| > theta.
-    3. Подбирает безопасное смещение alpha для каждого слоя индивидуально (с авто-обходом при риске порчи).
-    4. Опционально (для матриц <= 2048) применяет ортогональный проектор Q.
+    2. Применяет мягкое подавление экстремальных выбросов (> 4.5 * row_std) для стабилизации INT4 scale.
+    3. Применяет линейный селектор усечения |w| > theta.
+    4. Подбирает оптимальное резонансное смещение для КАЖДОЙ строки матрицы по минимуму реальной ошибки INT4.
     """
     lname = layer_name.lower()
     if w_f32.ndim != 2 or any(tag in lname for tag in ("norm", "embed", "bias", "lm_head")):
         return w_f32, False
 
     w_work = w_f32
+
+    # 1. Мягкая защита от одиночных выбросов, растягивающих шаг квантования группы
+    row_std = torch.std(w_work, dim=1, keepdim=True).clamp(min=1e-8)
+    clip_bound = 4.5 * row_std
+    w_work = torch.clamp(w_work, -clip_bound, clip_bound)
+
+    # 2. Жесткое усечение подпорогового шума
     if theta > 0.0:
         w_work = torch.where(torch.abs(w_work) > theta, w_work, torch.zeros_like(w_work))
 
-    best_alpha = _select_best_layer_alpha(w_work, alpha)
-    if best_alpha != 0.0:
+    # 3. Поканальный подбор резонанса, гарантированно снижающий ошибку INT4
+    best_alpha_vec = _select_per_row_resonant_alpha(w_work, alpha, group_size=32)
+    applied = bool(torch.any(best_alpha_vec != 0.0).item())
+    if applied:
         active = torch.abs(w_work) > 1e-5
-        res_shift = torch.sin(w_work * 3.141592653589793) * best_alpha
+        res_shift = torch.sin(w_work * 3.141592653589793) * best_alpha_vec
         w_work = torch.where(active, w_work + res_shift, w_work)
 
     if use_qr_projector and w_work.size(1) <= 2048:
         q_mat = synthesize_optimus_projector_q(w_work.size(1), zeta=zeta, device=w_work.device)
         w_work = w_work @ q_mat
 
-    return w_work, (best_alpha != 0.0 or theta > 0.0)
-    
+    return w_work, (applied or theta > 0.0)
+                                   
