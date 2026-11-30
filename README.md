@@ -2,7 +2,7 @@
 
 [![DOI](https://zenodo.org)]([https://doi.org](https://doi.org/10.5281/zenodo.24527692))
 
-# V-CORE (ℓ₁)-Certified v4.0: Sub-1-Bit Lattice (Λ₃₂ / Λ₂₄ / E₈ / D₄), LUT Kernels & Verified GPU/CPU Quantization Engine
+# V-CORE (ℓ₁)-Certified v6.0.0: Sub-1-Bit Lattice (Λ₃₂ / Λ₂₄ / E₈ / D₄), LUT Kernels & Verified GPU/CPU Quantization Engine
 
 * **Lean Core:** `l1-projection-complexity-lean4` (`v8.0.0` — **27 Verified Modules**, `0 sorry`s)
 * **Toolchain:** Lean `v4.37.0-rc1` 
@@ -200,7 +200,8 @@ Evaluated on the live `qwen2.5-7b-instruct-vcore-l1-v8.vcore` bundle (**5.60 GB*
 
 ![V-CORE v8.0 Downstream Evaluation Benchmarks](assets/vcore_downstream_eval.png)
 
-[https://huggingface.co/MarkovEfim/Qwen2.5-7B-Instruct-V-CORE-L1-v8]
+**[Qwen2.5-7B-Instruct-V-CORE-L1-v8]([https://huggingface.co](https://huggingface.co/MarkovEfim/Qwen2.5-7B-Instruct-V-CORE-L1-v8))**
+
 
 | Benchmark | Split / Setup | Metric | V-CORE v8.0 (7B) | Key Takeaway |
 | :--- | :--- | :--- | :--- | :--- |
@@ -218,7 +219,7 @@ Evaluated on the live `qwen2.5-7b-instruct-vcore-l1-v8.vcore` bundle (**5.60 GB*
 
 | Model | Packed Size | Compression | WikiText-2 PPL (↓) | MMLU 0-shot (↑) | HumanEval Pass@1 (↑) | Long Context (4K KV-INT4) |
 | :--- | :---: | :---: | :---: | :---: | :---: | :---: |
-| **[Qwen2.5-7B-Instruct-V-CORE-L1-v8](https://huggingface.co)** | **5.60 GB** | **2.60×** | **6.9676** *(FP16: ~6.8)* | — | — | **70.0% GSM8K** (CoT verified) |
+| **[Qwen2.5-7B-Instruct-V-CORE-L1-v8]([https://huggingface.co](https://huggingface.co/MarkovEfim/Qwen2.5-7B-Instruct-V-CORE-L1-v8))** | **5.60 GB** | **2.60×** | **6.9676** *(FP16: ~6.8)* | — | — | **70.0% GSM8K** (CoT verified) |
 
 
 | **[Qwen2.5-0.5B-Instruct-V-CORE-L1-Optimus]([https://huggingface.co](https://huggingface.co/MarkovEfim/Qwen2.5-0.5B-Instruct-V-CORE-L1-Optimus)** | **453.63 MB** | **2.08×** | **14.9062** *(FP16: ~14.5)* | **33.0%** | **50.0%** | **Passed** (3990 tokens) |
