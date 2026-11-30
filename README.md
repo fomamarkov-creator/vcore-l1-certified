@@ -1,7 +1,7 @@
+![V-CORE L1 Banner](assets/vcore_engine_banner.png)
+
 [![CI](../../actions/workflows/ci.yml/badge.svg)](../../actions/workflows/ci.yml)
 [![DOI](https://zenodo.org)](https://doi.org/10.5281/zenodo.24527692)
-
-![V-CORE L1 Banner](assets/vcore_engine_banner.png)
 
 ![V-CORE L1 Banner](assets/vcore_banner.png)
 
