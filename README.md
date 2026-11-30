@@ -1,4 +1,4 @@
-[![CI](https://github.com)](https://github.com/fomamarkov-creator/vcore-l1-certified/blob/main/.github/workflows/ci.yml)
+[![CI](https://github.com)](.github/workflows/ci.yml)
 [![Lean 4 Verified](https://shields.io)](https://github.com/fomamarkov-creator/l1-projection-complexity-lean4)
 [![DOI](https://zenodo.org)](https://doi.org/10.5281/zenodo.24527692)
 
