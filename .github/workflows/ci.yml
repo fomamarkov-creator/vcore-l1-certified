@@ -71,3 +71,14 @@ jobs:
             build/libvcore_cpu.so
             build/libvcore_lut_neon.so
             
+      - name: Build Python Wheel (.whl)
+        run: |
+          pip install build
+          python -m build --wheel
+
+      - name: Upload Python Wheel Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: vcore-l1-certified-wheel
+          path: dist/*.whl
+          
