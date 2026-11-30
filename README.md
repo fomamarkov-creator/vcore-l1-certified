@@ -113,6 +113,9 @@ Evaluated on real projection weights (`Qwen2.5-0.5B-Instruct`, `layers.0.mlp.gat
 
 | **Qwen/Qwen2.5-0.5B-Instruct** | 942.3 MB | 453.7 MB | 717.8 MB | **2.08×** | 10.76% | [MarkovEfim/Qwen2.5-0.5B-Instruct-V-CORE-L1-GGUF]
 (https://huggingface.co/MarkovEfim/Qwen2.5-0.5B-Instruct-V-CORE-L1-GGUF) |
+
+| **Qwen/Qwen2.5-0.5B-Instruct (Optimus v6)** | 942.3 MB | **453.6 MB** | — (native `.vcore`) | **2.08×** | **14.91 PPL** | [MarkovEfim/Qwen2.5-0.5B-Instruct-V-CORE-L1-Optimus](https://huggingface.co/MarkovEfim/Qwen2.5-0.5B-Instruct-V-CORE-L1-Optimus) |
+
 | **Qwen/Qwen2.5-1.5B-Instruct** | 2,944.4 MB | 1,152.3 MB | 1,599.9 MB | **2.56×** | 10.63% | [MarkovEfim/Qwen2.5-1.5B-Instruct-V-CORE-L1-GGUF](https://huggingface.co/MarkovEfim/Qwen2.5-1.5B-Instruct-V-CORE-L1-GGUF) |
 | **Qwen/Qwen2.5-7B-Instruct** | 14,525.7 MB | 5,588.9 MB | 5,587.0 MB | **2.60×** | 10.66% | [MarkovEfim/Qwen2.5-7B-Instruct-V-CORE-L1-GGUF](https://huggingface.co/MarkovEfim/Qwen2.5-7B-Instruct-V-CORE-L1-GGUF) |
 
@@ -214,7 +217,7 @@ Evaluated on the live `qwen2.5-7b-instruct-vcore-l1-v8.vcore` bundle (**5.60 GB*
 | Model | Packed Size | Compression | WikiText-2 PPL (↓) | MMLU 0-shot (↑) | HumanEval Pass@1 (↑) | Long Context (4K KV-INT4) |
 | :--- | :---: | :---: | :---: | :---: | :---: | :---: |
 | **[Qwen2.5-7B-Instruct-V-CORE-L1-v8](https://huggingface.co)** | **5.60 GB** | **2.60×** | **6.9676** *(FP16: ~6.8)* | — | — | **70.0% GSM8K** (CoT verified) |
-| **[Qwen2.5-0.5B-Instruct-V-CORE-L1-Optimus](https://huggingface.co)** | **453.63 MB** | **2.08×** | **14.9062** *(FP16: ~14.5)* | **33.0%** | **50.0%** | **Passed** (3990 tokens) |
+| **[Qwen2.5-0.5B-Instruct-V-CORE-L1-Optimus]([https://huggingface.co](https://huggingface.co/MarkovEfim/Qwen2.5-0.5B-Instruct-V-CORE-L1-Optimus)** | **453.63 MB** | **2.08×** | **14.9062** *(FP16: ~14.5)* | **33.0%** | **50.0%** | **Passed** (3990 tokens) |
 
 ### Usage with Optimus Preconditioner
 ```bash
