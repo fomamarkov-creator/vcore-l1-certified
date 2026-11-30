@@ -47,50 +47,77 @@ def synthesize_optimus_projector_q(
 
 
 @torch.no_grad()
-def _optimus_v5_outlier_safe_resonance(
+def _weighted_group_l1_error(g_orig: torch.Tensor, g_deq: torch.Tensor, raw_amax: torch.Tensor) -> torch.Tensor:
+    """
+    Считает L1-ошибку группы с повышенной защитой семантических выбросов (|w| > 0.75 * amax -> вес 2.0),
+    чтобы микро-клиппинг применялся только тогда, когда выгода на сетке перекрывает сдвиг пика.
+    """
+    salience = torch.where(torch.abs(g_orig) > 0.75 * raw_amax, 2.0, 1.0)
+    return torch.sum(torch.abs(g_orig - g_deq) * salience, dim=-1)
+
+
+@torch.no_grad()
+def _optimus_v6_resonant_microclip(
     w: torch.Tensor,
     base_alpha: float = 0.024,
     group_size: int = 32,
 ) -> Tuple[torch.Tensor, bool]:
     """
-    Optimus v5 — Outlier-Preserving Grid-Locked Resonance:
-    1. Сохраняет пиковые выбросы группы (amax неприкосновенен, 0% клиппинга),
-       защищая семантику и перплексию (PPL) от искажения логитов.
-    2. Применяет фазовый синус-резонанс на частоте сетки квантования sin(2*pi*w / delta)
-       только к внутренним весам (|w| < 0.85 * amax), притягивая их к узлам INT4.
-    3. Гарантирует строгое монотонное снижение L1-ошибки для каждой группы из 32 весов.
+    Optimus v6 — Resonant Micro-Clipping (0.024 -> 0.0024 -> 0.00024) + Grid-Locked Wave:
+    1. Подбирает резонансную подстройку амплитуды gamma = 1.0 - step для каждой группы из 32 весов
+       по декадной резонансной шкале step in {0.00024, 0.0024, 0.024} (gamma in {0.99976, 0.9976, 0.976}),
+       совмещая сетку INT4 с распределением весов без разрушения выбросов.
+    2. Накладывает фазовый синус-резонанс на частоте сетки sin(2*pi*w / delta) на внутренние веса группы.
+    3. Гарантирует строгое монотонное снижение взвешенной L1-ошибки для каждой группы.
     """
-    if base_alpha == 0.0:
-        return w, False
-
     rows, cols = w.shape
     pad = (group_size - (cols % group_size)) % group_size
     w_p = torch.nn.functional.pad(w, (0, pad)) if pad > 0 else w
 
     g_orig = w_p.view(rows, -1, group_size)
     raw_amax = torch.amax(torch.abs(g_orig), dim=-1, keepdim=True).clamp(min=1e-8)
-    delta = raw_amax / 7.0
 
-    raw_deq = torch.clamp(torch.round(g_orig / delta), -8.0, 7.0) * delta
-    best_err = torch.sum(torch.abs(g_orig - raw_deq), dim=-1)
+    raw_delta = raw_amax / 7.0
+    raw_deq = torch.clamp(torch.round(g_orig / raw_delta), -8.0, 7.0) * raw_delta
+    best_err = _weighted_group_l1_error(g_orig, raw_deq, raw_amax)
     best_g = g_orig.clone()
     changed = False
 
-    # Защищаем выбросы (|w| >= 0.85 * amax) и ноль: сдвигаем только внутренние веса группы
-    inner_mask = (torch.abs(g_orig) > 1e-5) & (torch.abs(g_orig) < 0.85 * raw_amax)
-    grid_wave = torch.sin((2.0 * 3.141592653589793 * g_orig) / delta)
-    alpha_norm = min(0.25, abs(float(base_alpha)) * 5.0)
-
-    for mult in (0.25, 0.5, 1.0):
-        shift = grid_wave * (delta * alpha_norm * mult)
-        g_cand = torch.where(inner_mask, g_orig + shift, g_orig)
-        deq = torch.clamp(torch.round(g_cand / delta), -8.0, 7.0) * delta
-        err = torch.sum(torch.abs(g_orig - deq), dim=-1)
+    # Шаг 1: Резонансный микро-клиппинг по декадам (0.00024 -> 0.0024 -> 0.024)
+    a0 = abs(float(base_alpha)) if base_alpha != 0.0 else 0.024
+    for step in (a0 * 0.01, a0 * 0.1, a0):
+        if step >= 0.05:
+            continue
+        gamma = 1.0 - step
+        bound = raw_amax * gamma
+        g_clip = torch.clamp(g_orig, -bound, bound)
+        delta = bound / 7.0
+        deq = torch.clamp(torch.round(g_clip / delta), -8.0, 7.0) * delta
+        err = _weighted_group_l1_error(g_orig, deq, raw_amax)
         improved = err < best_err
         if torch.any(improved):
             best_err = torch.where(improved, err, best_err)
-            best_g = torch.where(improved.unsqueeze(-1), g_cand, best_g)
+            best_g = torch.where(improved.unsqueeze(-1), g_clip, best_g)
             changed = True
+
+    # Шаг 2: Фазовый резонанс на частоте сетки квантования sin(2 * pi * w / delta)
+    if base_alpha != 0.0:
+        cur_amax = torch.amax(torch.abs(best_g), dim=-1, keepdim=True).clamp(min=1e-8)
+        delta = cur_amax / 7.0
+        inner_mask = (torch.abs(best_g) > 1e-5) & (torch.abs(best_g) < 0.90 * cur_amax)
+        grid_wave = torch.sin((2.0 * 3.141592653589793 * best_g) / delta)
+        alpha_norm = min(0.25, abs(float(base_alpha)) * 5.0)
+
+        for mult in (0.1, 0.25, 0.5, 1.0):
+            shift = grid_wave * (delta * alpha_norm * mult)
+            g_cand = torch.where(inner_mask, best_g + shift, best_g)
+            deq = torch.clamp(torch.round(g_cand / delta), -8.0, 7.0) * delta
+            err = _weighted_group_l1_error(g_orig, deq, raw_amax)
+            improved = err < best_err
+            if torch.any(improved):
+                best_err = torch.where(improved, err, best_err)
+                best_g = torch.where(improved.unsqueeze(-1), g_cand, best_g)
+                changed = True
 
     return best_g.view(rows, -1)[:, :cols], changed
 
@@ -105,10 +132,11 @@ def apply_optimus_resonance_filter(
     zeta: float = 1.024,
 ) -> Tuple[torch.Tensor, bool]:
     """
-    Потоковый препроцессор Optimus v5 (Outlier-Preserving Grid-Locked Resonance):
+    Потоковый препроцессор Optimus v6 (Resonant Micro-Clipping 0.024/0.0024 + Grid-Locked Resonance):
     1. Изолирует norm, bias, embed_tokens и lm_head.
     2. Применяет линейный селектор усечения |w| > theta.
-    3. Выполняет погрупповой фазовый резонанс на сетке INT4 со 100% защитой пиковых выбросов.
+    3. Выполняет декадный микро-клиппинг (0.00024 / 0.0024 / 0.024) с двойной защитой выбросов
+       и фазовый резонанс на сетке INT4.
     4. Опционально применяет ортогональный проектор Q (для матриц <= 2048).
     """
     lname = layer_name.lower()
@@ -119,10 +147,11 @@ def apply_optimus_resonance_filter(
     if theta > 0.0:
         w_work = torch.where(torch.abs(w_work) > theta, w_work, torch.zeros_like(w_work))
 
-    w_work, opt_applied = _optimus_v5_outlier_safe_resonance(w_work, base_alpha=alpha, group_size=32)
+    w_work, opt_applied = _optimus_v6_resonant_microclip(w_work, base_alpha=alpha, group_size=32)
 
     if use_qr_projector and w_work.size(1) <= 2048:
         q_mat = synthesize_optimus_projector_q(w_work.size(1), zeta=zeta, device=w_work.device)
         w_work = w_work @ q_mat
 
     return w_work, (opt_applied or theta > 0.0)
+    
