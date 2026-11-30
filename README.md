@@ -1,13 +1,10 @@
+[![CI](https://github.com)](https://github.com/workflows/ci.yml/badge.svg)
 [![Lean 4 Verified](https://shields.io)](https://github.com/fomamarkov-creator/l1-projection-complexity-lean4)
-
-<a href="https://github.com"><img src="https://github.com/workflows/ci.yml/badge.svg"></a>
+[![DOI](https://zenodo.org)](https://doi.org/10.5281/zenodo.24527692)
 
 ![V-CORE L1 Banner](assets/vcore_engine_banner.png)
 
-[![DOI](https://zenodo.org)]([https://doi.org](https://doi.org/10.5281/zenodo.24527692))
-
-
-
+<a href="https://github.com"><img src="https://github.com/workflows/ci.yml/badge.svg"></a>
 
 # V-CORE (ℓ₁)-Certified v6.0.0: Sub-1-Bit Lattice (Λ₃₂ / Λ₂₄ / E₈ / D₄), LUT Kernels & Verified GPU/CPU Quantization Engine
 
