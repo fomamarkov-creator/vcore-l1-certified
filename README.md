@@ -1,16 +1,14 @@
 ![V-CORE L1 Banner](assets/vcore_engine_banner.png)
 
 [![CI](../../actions/workflows/ci.yml/badge.svg)](../../actions/workflows/ci.yml)
-[![DOI]([https://zenodo.org](https://doi.org/10.5281/zenodo.24527692))](https://doi.org/10.5281/zenodo.24527692)
+[![DOI]([https://zenodo.org]([https://doi.org/10.5281/zenodo.24527692)]
 
+# V-CORE (ℓ₁)-Certified v4.0: Sub-1-Bit Lattice (Λ₃₂ / Λ₂₄ / E₈ / D₄), LUT Kernels & Verified GPU/CPU Quantization Engine
 
 * **Lean Core:** `l1-projection-complexity-lean4` (`v8.0.0` — **27 Verified Modules**, `0 sorry`s)
 * **Toolchain:** Lean `v4.37.0-rc1` 
 * **Backend:** PyTorch / Warp-CUDA (`sm_70`–`sm_90`) / Native AVX2 C++17
 * **License:** AGPL-3.0
-
-# V-CORE (ℓ₁)-Certified v4.0: Sub-1-Bit Lattice (Λ₃₂ / Λ₂₄ / E₈ / D₄), LUT Kernels & Verified GPU/CPU Quantization Engine
-
 
 A complete symbolic-numeric compression and inference runtime combining a **machine-checked 27-module Lean 4 formal verification core** (`l1-projection-complexity-lean4`, `v8.0.0`) with **sub-1-bit root-lattice vector quantization (`E₈` 0.99 b/w, `D₄` 1.16 b/w, `3HCP` 1.23 b/w, Leech `Λ₂₄` 0.73 b/w)**, **multiplier-free in-domain Walsh–Hadamard (`H₄` / `W₈`) inference**, **data-free `ℓ₁`-LoRA residual compensation**, **hardware 2:4 structured sparsity**, **MoE Top-K routing safety**, **$O(n^2)$ Freivalds inference certificates**, and **warp-parallel CUDA / AVX2 kernels**.
 
@@ -233,7 +231,7 @@ vcore-pack --hf-repo Qwen/Qwen2.5-0.5B-Instruct --output ./qwen05_optimus --opti
 # Streaming Optimus v6 + 3-Domain Selective Calibration with Rollback (Code / Literature / Philosophy)
 vcore-pack --hf-repo Qwen/Qwen2.5-0.5B-Instruct --output ./qwen05_cal --calibrate --max-rel-error 0.22
 
-[https://huggingface.co/MarkovEfim/Qwen2.5-0.5B-Instruct-VCORE-L1-Calibrated]
+**[Qwen2.5-0.5B-Instruct-VCORE-L1-Calibrated]([https://huggingface.co]([[https://huggingface.co/MarkovEfim/Qwen2.5-0.5B-Instruct-V-CORE-L1-Optimus])
 
 ## Installation & Quick Start
 
