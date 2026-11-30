@@ -110,8 +110,11 @@ def quantize_ternary_exact_critical(
         out_mask = torch.empty_like(blocks)
         out_scales = torch.empty((num_blocks,), device=blocks.device, dtype=blocks.dtype)
 
-        for start in range(0, num_blocks, chunk_size):
-            end = min(start + chunk_size, num_blocks)
+        # Подбираем размер подчанка так, чтобы 3D-тензор [sub_c, g, g] занимал < 16 МБ RAM/VRAM
+        sub_chunk = max(64, min(chunk_size, 4_194_304 // max(g * g, 1)))
+
+        for start in range(0, num_blocks, sub_chunk):
+            end = min(start + sub_chunk, num_blocks)
             b_chunk = blocks.narrow(0, start, end - start)
             imp_chunk = (
                 imp_blocks.narrow(0, start, end - start)
@@ -122,31 +125,35 @@ def quantize_ternary_exact_critical(
             abs_b = torch.abs(b_chunk)
             sorted_abs, _ = torch.sort(abs_b, dim=1)
 
-            best_err = torch.full((c_len,), float("inf"), device=b_chunk.device, dtype=b_chunk.dtype)
-            best_mask = torch.zeros_like(b_chunk)
-            best_scales = torch.zeros((c_len, 1), device=b_chunk.device, dtype=b_chunk.dtype)
+            # Строим все g порогов одновременно: [c_len, g, 1]
+            zero_th = torch.zeros((c_len, 1), device=b_chunk.device, dtype=b_chunk.dtype)
+            th_all = torch.cat([zero_th, sorted_abs.narrow(1, 0, g - 1)], dim=1).unsqueeze(2)
 
-            for k in range(g):
-                th = (
-                    torch.zeros((c_len, 1), device=b_chunk.device, dtype=b_chunk.dtype)
-                    if k == 0
-                    else sorted_abs.narrow(1, k - 1, 1)
-                )
-                active = abs_b > th
-                mask = torch.where(active, torch.sign(b_chunk), torch.zeros_like(b_chunk))
-                active_imp = torch.where(active, imp_chunk, torch.zeros_like(imp_chunk))
-                scales = _weighted_median_1d(abs_b, active_imp)
+            abs_exp = abs_b.unsqueeze(1)          # [c_len, 1, g]
+            sign_exp = torch.sign(b_chunk).unsqueeze(1)
+            imp_exp = imp_chunk.unsqueeze(1)
 
-                w_cand = mask * scales
-                err = torch.sum(imp_chunk * torch.abs(b_chunk - w_cand), dim=1)
-                improve = err < best_err
-                best_err = torch.where(improve, err, best_err)
-                best_mask = torch.where(improve.unsqueeze(1), mask, best_mask)
-                best_scales = torch.where(improve.unsqueeze(1), scales, best_scales)
+            active = abs_exp > th_all             # [c_len, g, g]
+            mask_all = torch.where(active, sign_exp, torch.zeros_like(abs_exp))
+            active_imp = torch.where(active, imp_exp, torch.zeros_like(imp_exp))
 
-            out_q.narrow(0, start, c_len).copy_(best_mask * best_scales)
+            # Взвешенная L1-медиана по всем g кандидатам сразу
+            scales_all = _weighted_median_1d(
+                abs_exp.expand(-1, g, -1).reshape(-1, g),
+                active_imp.reshape(-1, g),
+            ).view(c_len, g, 1)
+
+            w_cand = mask_all * scales_all
+            err_all = torch.sum(imp_exp * torch.abs(b_chunk.unsqueeze(1) - w_cand), dim=2)
+
+            best_k = torch.argmin(err_all, dim=1)
+            row_idx = torch.arange(c_len, device=b_chunk.device)
+            best_mask = mask_all[row_idx, best_k]
+            best_scales = scales_all[row_idx, best_k].reshape(-1)
+
+            out_q.narrow(0, start, c_len).copy_(best_mask * best_scales.unsqueeze(1))
             out_mask.narrow(0, start, c_len).copy_(best_mask)
-            out_scales.narrow(0, start, c_len).copy_(best_scales.reshape(-1))
+            out_scales.narrow(0, start, c_len).copy_(best_scales)
 
         return out_q, out_mask, out_scales
 @torch.no_grad()
