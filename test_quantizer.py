@@ -352,7 +352,13 @@ def main():
         toy_lm = _TinyToyLM()
         unlearn_res = surgical_unlearn_concept(toy_lm, _TinyTok(), target_prompts=["secret password 42"])
         assert unlearn_res["edited_layers"] == 1 and unlearn_res["total_l1_energy_ablated"] > 0.0
-
+        
+        from vcore_l1.optimus_projector import apply_optimus_resonance_filter, _extract_block_index
+        w_opt_in = torch.randn(32, 64) * 0.05
+        w_opt_out, opt_ok = apply_optimus_resonance_filter(w_opt_in, layer_name="model.layers.0.mlp.up_proj.weight", allowed_blocks={0})
+        w_opt_skip, opt_skipped = apply_optimus_resonance_filter(w_opt_in, layer_name="model.layers.1.mlp.up_proj.weight", allowed_blocks={0})
+        assert opt_ok is True and w_opt_out.shape == w_opt_in.shape
+        assert opt_skipped is False and torch.equal(w_opt_skip, w_opt_in) and _extract_block_index("layers.12.self_attn") == 12
     
     print(
         f"[OK] Все компоненты v5.0 (Lean 4 24-Module Core, Cross-Layer, Spherical E8, Integer-Only Q14/Q20, "
