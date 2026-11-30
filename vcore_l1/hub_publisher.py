@@ -31,7 +31,8 @@ def generate_model_card_readme(
     q2 = stats.get("quantized_158bit_layers", 0)
     q4 = stats.get("quantized_int4_layers", 0)
     sph = stats.get("spherical_e8_layers", 0)
-    comp = stats.get("cross_layer_compensated", 0)
+    comp = stats.get("cross_layer_compensated", 0) 
+    banner_url = "https://githubusercontent.com"
 
     card = f"""---
 base_model: {base_model}
@@ -43,6 +44,8 @@ tags:
   - e8-lattice
 library_name: vcore-l1-certified
 ---
+
+![V-CORE OPTIMUS]({banner_url})
 
 # {os.path.basename(os.path.abspath(output_dir))} (V-CORE \(\ell_1\)-Certified)
 
