@@ -1,5 +1,10 @@
 ![V-CORE L1 Banner](assets/vcore_engine_banner.png)
 
+[![Lean 4 Verification](https://github.com)]([https://github.com](https://github.com/fomamarkov-creator/vcore-l1-certified/blob/main/.github/workflows/ci.yml))
+
+[![Lean 4 Verified](https://shields.io)](https://github.com/fomamarkov-creator/l1-projection-complexity-lean4)
+
+
 [![DOI](https://zenodo.org)]([https://doi.org](https://doi.org/10.5281/zenodo.24527692))
 
 # V-CORE (ℓ₁)-Certified v6.0.0: Sub-1-Bit Lattice (Λ₃₂ / Λ₂₄ / E₈ / D₄), LUT Kernels & Verified GPU/CPU Quantization Engine
