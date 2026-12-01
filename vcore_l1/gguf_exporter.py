@@ -25,7 +25,7 @@ def _map_hf_to_gguf_name(hf_name: str, arch: str) -> Optional[str]:
 
     if hf_name.startswith("model.layers."):
         parts = hf_name.split(".")
-        layer_id = parts [2]
+        layer_id = parts[2]
         rest = ".".join(parts[3:])
         mapping = {
             "input_layernorm.weight": f"blk.{layer_id}.attn_norm.weight",
@@ -77,6 +77,24 @@ def _restore_vcore_tensor_to_fp32(
     state_dict: Dict[str, torch.Tensor],
     base_key: str,
 ) -> Tuple[np.ndarray, int, bool]:
+    if f"{base_key}.vcore_sph_idx" in state_dict:
+        from .v5_engine import unpack_spherical_code
+
+        shape_key = (
+            f"{base_key}.vcore_shape"
+            if f"{base_key}.vcore_shape" in state_dict
+            else f"{base_key}.vcore_orig_shape"
+        )
+        shape = tuple(map(int, state_dict[shape_key].tolist()))
+        restored = unpack_spherical_code(
+            state_dict[f"{base_key}.vcore_sph_idx"],
+            state_dict[f"{base_key}.vcore_sph_rad"],
+            shape,
+            lattice="e8",
+            dtype=torch.float32,
+        )
+        return restored.cpu().numpy().astype(np.float32), 4, False
+
     packed = state_dict[f"{base_key}.vcore_packed"]
     scales = state_dict[f"{base_key}.vcore_scales"].to(torch.float32)
     shape = tuple(map(int, state_dict[f"{base_key}.vcore_shape"].tolist()))
@@ -101,6 +119,7 @@ def _restore_vcore_tensor_to_fp32(
         restored = restored.index_select(1, inv_perm)
 
     return restored.cpu().numpy().astype(np.float32), bits, has_perm
+
 
 def _load_hf_tokenizer_to_gguf(writer, model_dir: str, target_vocab_size: int = 0) -> None:
     tok_json = os.path.join(model_dir, "tokenizer.json")
@@ -156,8 +175,6 @@ def _load_hf_tokenizer_to_gguf(writer, model_dir: str, target_vocab_size: int = 
             writer.add_bos_token_id(int(full_vocab[bos_tok]))
         if pad_tok in full_vocab:
             writer.add_pad_token_id(int(full_vocab[pad_tok]))
-
-
 def export_vcore_to_gguf(
     model_dir: str,
     output_gguf: str,
@@ -227,7 +244,11 @@ def export_vcore_to_gguf(
             print(f"\r[V-CORE -> GGUF] Shard {s_idx}/{len(shard_files)} [{step}/{total}] {g_name:<36}", end="", flush=True)
 
             w_fp32, bits, has_perm = _restore_vcore_tensor_to_fp32(shard_sd, base_k)
-            g_size = int(shard_sd[f"{base_k}.vcore_group"].item())
+            g_size = (
+                int(shard_sd[f"{base_k}.vcore_group"].item())
+                if f"{base_k}.vcore_group" in shard_sd
+                else 0
+            )
 
             if (
                 quant_mode in ("auto", "tq2_0")
@@ -286,8 +307,6 @@ def export_vcore_to_gguf(
     return stats
 
 
-
-
 def main():
     parser = argparse.ArgumentParser(description="Export V-CORE L1-Certified compressed model to standard GGUF")
     parser.add_argument("--input", "-i", required=True, help="Папка модели, сжатой через vcore-pack")
@@ -311,4 +330,4 @@ def main():
 
 if __name__ == "__main__":
     main()
-    
+        
