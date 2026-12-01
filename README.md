@@ -1,6 +1,5 @@
 [![V-CORE L1-Certified CI (Lean 4 + CUDA + C++/AVX2/NEON + PyTorch)](https://github.com/fomamarkov-creator/vcore-l1-certified/actions/workflows/ci.yml/badge.svg)](https://github.com/fomamarkov-creator/vcore-l1-certified/actions/workflows/ci.yml)
 
-[![DOI](https://zenodo.org)](https://doi.org/10.5281/zenodo.24527692)
 ![V-CORE L1 Banner](assets/vcore_engine_banner.png)
 
 # V-CORE (ℓ₁)-Certified v6.0.0: Sub-1-Bit Lattice (Λ₃₂ / Λ₂₄ / E₈ / D₄), LUT Kernels & Verified GPU/CPU Quantization Engine
@@ -19,7 +18,7 @@ A complete symbolic-numeric compression and inference runtime combining a **mach
 * **Author:** E. S. Markov (ORCID: `0009-0005-2235-5464`)
 * **Affiliation:** Independent Researcher, Astrakhan, Russia
 * **License:** GNU Affero General Public License v3.0 (AGPLv3)
-
+https://doi.org/10.5281/zenodo.24527692
 ---
 
 ## Full Stack Capabilities
