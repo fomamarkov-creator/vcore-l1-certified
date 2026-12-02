@@ -69,6 +69,11 @@ from .super_quantizer import (
     fit_datafree_l1_lora,
     verify_moe_routing_safety,
     verify_matmul_freivalds,
+    MARKOV_QUANTUM_V256,
+    v256_dual_register_split,
+    apply_3hcp_gauge_rotate_left,
+    apply_3hcp_gauge_rotate_right,
+    qat_balaban_outlier_clip,
 )
 from .v4_engine import (
     fwht_16,
@@ -234,4 +239,9 @@ __all__ = [
     "OptimusLinearSelector",
     "synthesize_optimus_projector_q",
     "apply_optimus_resonance_filter",
+    "MARKOV_QUANTUM_V256",
+    "v256_dual_register_split",
+    "apply_3hcp_gauge_rotate_left",
+    "apply_3hcp_gauge_rotate_right",
+    "qat_balaban_outlier_clip",
 ]
