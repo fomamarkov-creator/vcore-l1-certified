@@ -80,7 +80,28 @@ https://doi.org/10.5281/zenodo.24527692
     * **4-Channel Weight EM-Tomography (`scan_model_tomography`):** Scans input channels (`Z_in`), output neurons (`Z_out`), per-head attention load (`q/k/v/o_proj`), and Walsh–Hadamard `W₈` spectral gain with optional activation contrast ($\gamma_j$) to assign per-layer quantization modes automatically (`vcore-pack --tomography` or `/scan` in `vcore-ui`).
     * **Surgical Null-Space Unlearning (`surgical_unlearn_concept`, `/unlearn`):** Isolates concept-specific activation pathways via differential tomography and removes targeted knowledge ($W_{\text{clean}} = W - \alpha (W u) u^\top$) directly in quantized `VCoreLinear` or `FP16` weights without full retraining.
     * 
+### 3HCP / V256 Calibration Gauge Bridge (`--gauge-bridge`)
 
+The `--gauge-bridge` flag enables the formally verified calibration gauge bridge (`MarkovVCoreGaugeBridge.lean`), coupling the 12-point **3HCP** hexagonal coordination lattice with the **V256** quantum inversion constant (\(\Lambda_{256} \cdot \zeta \cdot \Delta_{\text{LE0}} = 6.291456\)):
+
+```bash
+vcore-pack \
+  --hf-repo Qwen/Qwen2.5-1.5B-Instruct \
+  --output ./qwen15_vcore_gauge \
+  --optimus \
+  --gauge-bridge \
+  --max-rel-error 0.25
+```
+
+#### How It Works Under the Hood:
+1. **Isotropic 3HCP Pre-Filter & Orthogonal H₈ Gauge Rotation:** Prior to quantization, adjacent projection pairs (`v_proj → o_proj` and `up_proj → down_proj`) undergo a conjugate orthogonal Walsh–Hadamard transformation $W_1 \mapsto H_8 W_1$, $W_2 \mapsto W_2 H_8^\top$ ($H_8^\top H_8 = I$). In exact arithmetic, the block output remains strictly invariant—$(W_2 H_8^\top)(H_8 W_1 x) = W_2 W_1 x$—while outlier energy is uniformly diffused across the lattice axes.
+2. **Cross-Layer Curvature Compensation Alignment:** When `--gauge-bridge` is used alongside cross-layer compensation (enabled by default), the reference weight tensor $W_1$ is automatically projected into the same $H_8$ gauge basis, preventing coordinate mismatch during residual error propagation.
+3. **Non-Accumulating KV-Cache Drift (`VCoreDynamicCache`):** During long-context autoregressive generation, previously quantized prefix tokens are appended directly in compressed form rather than repeatedly decompressed and re-quantized at every step, guaranteeing bounded drift ($\le 2\varepsilon$) and linear $O(T)$ step complexity.
+
+#### Technical Caveats When Quantizing with `--gauge-bridge`:
+* **Dimensions Divisible by 8:** Hidden and intermediate dimensions (`hidden_size`, `intermediate_size`) must be divisible by `8` (satisfied by all standard Qwen, Llama, Mistral, and Gemma architectures).
+* **Co-Located Projection Pairs Within Shards:** When quantizing large sharded models (`repack_sharded_model` / `--hf-repo`), both projections in each coupled pair (`v_proj` + `o_proj` and `up_proj` + `down_proj`) must reside in the same `.safetensors` shard and both must be quantized (falling back one layer of a pair to unrotated FP16 while keeping the other rotated is invalid). Standard Hugging Face sharding keeps all submodules of a transformer block (`model.layers.N.*`) together in a single shard, satisfying this requirement out of the box.
+* 
 ---
 ![V-CORE vs BitNet Outlier Stress-Test](assets/outlier_benchmark.png)
 
