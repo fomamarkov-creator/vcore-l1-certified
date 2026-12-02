@@ -11,8 +11,13 @@ import torch
 from safetensors import safe_open
 from safetensors.torch import load_file, save_file
 from .cuda_quantizer import VCoreTernaryQuantizer, _weighted_median_1d
-from .v5_engine import apply_cross_layer_compensation, pack_spherical_code
+from .v5_engine import apply_cross_layer_compensation, pack_spherical_codе
 from .optimus_projector import apply_optimus_resonance_filter
+from .super_quantizer import (
+    hcp12_isotropic_smooth,
+    apply_3hcp_gauge_rotate_left,
+    apply_3hcp_gauge_rotate_right,
+)
 
 
 
@@ -427,6 +432,7 @@ def repack_safetensors_layerwise(
     optimus_theta: float = 1e-4,
     optimus_qr: bool = False,
     optimus_allowed_blocks: Optional[Set[int]] = None,
+    gauge_bridge: bool = False,
     progress_callback: Optional[Any] = None,
     **kwargs: Any,
 ) -> Dict[str, Any]:
@@ -453,6 +459,7 @@ def repack_safetensors_layerwise(
     rolled_back_layers = 0
     compensated_layers = 0
     optimus_layers = 0
+    gauge_aligned_pairs = 0
 
     quant_cache: Dict[str, torch.Tensor] = {}
 
@@ -546,6 +553,14 @@ def repack_safetensors_layerwise(
             )
             if was_opt:
                 optimus_layers += 1
+
+        if gauge_bridge:
+            if name.endswith(".self_attn.v_proj.weight") or name.endswith(".mlp.up_proj.weight"):
+                w_f32 = hcp12_isotropic_smooth(w_f32, alpha=0.024)
+                w_f32 = apply_3hcp_gauge_rotate_left(w_f32)
+            elif name.endswith(".self_attn.o_proj.weight") or name.endswith(".mlp.down_proj.weight"):
+                w_f32 = apply_3hcp_gauge_rotate_right(w_f32)
+                gauge_aligned_pairs += 1
             
         if cross_layer_comp:
             src_name = None
@@ -565,13 +580,17 @@ def repack_safetensors_layerwise(
                         use_qr_projector=optimus_qr,
                         allowed_blocks=optimus_allowed_blocks,
                     )
+                if gauge_bridge:
+                    w1_orig = apply_3hcp_gauge_rotate_left(
+                        hcp12_isotropic_smooth(w1_orig, alpha=0.024)
+                    )
 
-                                    
                 w1_quant = quant_cache[src_name].to(device=work_device, dtype=torch.float32)
                 if w1_orig.shape == w_f32.shape:
                     w_f32, _ = apply_cross_layer_compensation(w1_orig, w1_quant, w_f32, dampening=0.5)
                     compensated_layers += 1
                 del w1_orig, w1_quant
+
 
         act_w = None
         if activation_map is not None and name in activation_map:
@@ -641,6 +660,7 @@ def repack_safetensors_layerwise(
         "total_l1_err": total_l1_err,
         "compression_ratio": total_orig_bytes / max(total_packed_bytes, 1),
         "optimus_filtered_layers": optimus_layers,
+        "gauge_aligned_pairs": gauge_aligned_pairs,
 }
 
 def repack_sharded_model(
@@ -661,6 +681,7 @@ def repack_sharded_model(
     optimus_theta: float = 1e-4,
     optimus_qr: bool = False,
     optimus_allowed_blocks: Optional[Set[int]] = None,
+    gauge_bridge: bool = False,
     progress_callback: Optional[Any] = None,
     **kwargs: Any,
 ) -> Dict[str, Any]:
@@ -683,13 +704,14 @@ def repack_sharded_model(
         "spherical_e8_layers": 0,
         "cross_layer_compensated": 0,
         "optimus_filtered_layers": 0,
+        "gauge_aligned_pairs": 0,
         "rolled_back_fp16_layers": 0,
         "orig_size_mb": 0.0,
         "packed_size_mb": 0.0,
         "total_l1_orig": 0.0,
         "total_l1_err": 0.0,
-        "optimus_filtered_layers": 0,
     }
+
 
     new_weight_map: Dict[str, str] = {}
     idx_path = os.path.join(input_dir, "model.safetensors.index.json")
@@ -729,6 +751,7 @@ def repack_sharded_model(
             optimus_theta=optimus_theta,
             optimus_qr=optimus_qr,
             optimus_allowed_blocks=optimus_allowed_blocks,
+            gauge_bridge=gauge_bridge
         )
         for k in (
             "quantized_158bit_layers",
@@ -736,6 +759,7 @@ def repack_sharded_model(
             "spherical_e8_layers",
             "cross_layer_compensated",
             "optimus_filtered_layers",
+            "gauge_aligned_pairs"
             "rolled_back_fp16_layers",
             "orig_size_mb",
             "packed_size_mb",
@@ -780,7 +804,7 @@ def repack_hf_hub_model(
     optimus_theta: float = 1e-4,
     optimus_qr: bool = False,
     optimus_allowed_blocks: Optional[Set[int]] = None,
-
+    gauge_bridge: bool = False,
     progress_callback: Optional[Any] = None,
     **kwargs: Any,
 ) -> Dict[str, Any]:
@@ -801,6 +825,7 @@ def repack_hf_hub_model(
         "spherical_e8_layers": 0,
         "cross_layer_compensated": 0,
         "optimus_filtered_layers": 0,
+        "gauge_aligned_pairs": 0,
         "rolled_back_fp16_layers": 0,
         "orig_size_mb": 0.0,
         "packed_size_mb": 0.0,
@@ -850,6 +875,7 @@ def repack_hf_hub_model(
                 optimus_theta=optimus_theta,
                 optimus_qr=optimus_qr,
                 optimus_allowed_blocks=optimus_allowed_blocks,
+                gauge_bridge=gauge_bridge,
             )
             for k in (
                 "quantized_158bit_layers",
@@ -857,6 +883,7 @@ def repack_hf_hub_model(
                 "spherical_e8_layers",
                 "cross_layer_compensated",
                 "optimus_filtered_layers",
+                "gauge_aligned_pairs",
                 "rolled_back_fp16_layers",
                 "orig_size_mb",
                 "packed_size_mb",
