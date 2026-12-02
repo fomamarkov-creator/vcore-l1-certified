@@ -59,6 +59,12 @@ from vcore_l1 import (
     find_optimal_resonant_scale,
     scan_model_tomography,
     surgical_unlearn_concept,
+    MARKOV_QUANTUM_V256,
+    v256_dual_register_split,
+    apply_3hcp_gauge_rotate_left,
+    apply_3hcp_gauge_rotate_right,
+    qat_balaban_outlier_clip,
+
 )
 
 
@@ -359,9 +365,41 @@ def main():
         w_opt_skip, opt_skipped = apply_optimus_resonance_filter(w_opt_in, layer_name="model.layers.1.mlp.up_proj.weight", allowed_blocks={0})
         assert opt_ok is True and w_opt_out.shape == w_opt_in.shape
         assert opt_skipped is False and torch.equal(w_opt_skip, w_opt_in) and _extract_block_index("layers.12.self_attn") == 12
+                # Проверка Модуля 25 (MarkovVCoreGaugeBridge: Калибровочный мост 3HCP / V256)
+        assert abs(MARKOV_QUANTUM_V256 - 6.291456) < 1e-6
+        w_gauge = torch.randn(32, 64) * 0.1
+        w_gauge[0, 0] = 15.0  # Выброс выше порога выворота 6.291456 * median
+        g_main, g_dual = v256_dual_register_split(w_gauge)
+        assert torch.allclose(g_main + g_dual, w_gauge) and g_dual[0, 0].item() == 15.0
+
+        # Ортогональная калибровочная инвариантность: (W₂ H₈ᵀ)(H₈ W₁ x) == W₂ W₁ x
+        w1_g = torch.randn(64, 32)
+        w2_g = torch.randn(32, 64)
+        x_g = torch.randn(8, 32)
+        y_orig = (x_g @ w1_g.T) @ w2_g.T
+        w1_rot = apply_3hcp_gauge_rotate_left(w1_g)
+        w2_rot = apply_3hcp_gauge_rotate_right(w2_g)
+        y_rot = (x_g @ w1_rot.T) @ w2_rot.T
+        assert torch.allclose(y_orig, y_rot, atol=1e-4)
+
+        # Порог больших полей Балабана K⁻¹/⁴ для QAT
+        w_bal = torch.randn(16, 32) * 0.1
+        w_bal[0, 0] = 50.0
+        w_bal_clipped = qat_balaban_outlier_clip(w_bal, stiffness_k=MARKOV_QUANTUM_V256)
+        assert float(torch.abs(w_bal_clipped[0, 0]).item()) < 50.0
+
+        # Инкрементальное обновление VCoreDynamicCache (bits=4) без повторного пересжатия префикса
+        cache_inc = VCoreDynamicCache(group_size=32, bits=4, mode="auto", electric_lock=True)
+        ki1, vi1 = torch.randn(1, 2, 4, 64), torch.randn(1, 2, 4, 64)
+        ki2, vi2 = torch.randn(1, 2, 1, 64), torch.randn(1, 2, 1, 64)
+        cache_inc.update(ki1, vi1, layer_idx=0)
+        ki_full, _ = cache_inc.update(ki2, vi2, layer_idx=0)
+        assert ki_full.shape == (1, 2, 5, 64) and cache_inc.get_seq_length() == 5
+        
+
     
     print(
-        f"[OK] Все компоненты v5.0 (Lean 4 24-Module Core, Cross-Layer, Spherical E8, Integer-Only Q14/Q20, "
+        f"[OK] Все компоненты v6.0 (Lean 4 24-Module Core, Cross-Layer, Spherical E8, Integer-Only Q14/Q20, "
         f"Hardware Probe [{hw.simd_backend}], .vcore Bundle, VLM, ℓ₁-LoRA [{err_before:.1f} -> {err_after:.1f}]) работают!"
     )
 
