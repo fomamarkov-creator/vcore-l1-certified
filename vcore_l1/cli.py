@@ -44,6 +44,7 @@ def main():
     parser.add_argument("--optimus-theta", type=float, default=1e-4, help="Порог линейного селектора Optimus")
     parser.add_argument("--optimus-qr", action="store_true", help="Дополнительно применить ортогональный QR-проектор Q (zeta=1.024)")
     parser.add_argument("--calibrate", action="store_true", help="Трёхдоменный селективный контроль блоков (Код / Литература / Философия) с автоматическим откатом перед упаковкой")
+    parser.add_argument("--gauge-bridge", action="store_true", help="Включить калибровочный мост 3HCP/V256 (ортогональное выравнивание слоёв H₈ + 3HCP-префильтр)")
 
     args = parser.parse_args()
 
@@ -102,6 +103,7 @@ def main():
             optimus_theta=args.optimus_theta,
             optimus_qr=args.optimus_qr,
             optimus_allowed_blocks=allowed_blocks,
+            gauge_bridge=args.gauge_bridge,
         )
     elif os.path.isdir(args.input):
         stats = repack_sharded_model(
@@ -121,6 +123,7 @@ def main():
             optimus_theta=args.optimus_theta,
             optimus_qr=args.optimus_qr,
             optimus_allowed_blocks=allowed_blocks,
+            gauge_bridge=args.gauge_bridge,
         )
     else:
         stats = repack_safetensors_layerwise(
@@ -140,6 +143,7 @@ def main():
             optimus_theta=args.optimus_theta,
             optimus_qr=args.optimus_qr,
             optimus_allowed_blocks=allowed_blocks,
+            gauge_bridge=args.gauge_bridge,
         )
 
     print("=== V-CORE L1-CERTIFIED COMPRESSION REPORT ===")
