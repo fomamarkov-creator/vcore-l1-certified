@@ -282,11 +282,28 @@ class VCoreSphericalLinear(nn.Module):
         return layer
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
-        w = unpack_spherical_code(
-            self.vcore_sph_idx, self.vcore_sph_rad, (self.out_features, self.in_features), lattice="e8", dtype=x.dtype
-        )
-        bias = self.bias.to(x.dtype) if self.bias is not None else None
-        return F.linear(x, w, bias)
+        chunk_rows = 16384
+        if self.out_features <= chunk_rows:
+            w = unpack_spherical_code(
+                self.vcore_sph_idx, self.vcore_sph_rad, (self.out_features, self.in_features), lattice="e8", dtype=x.dtype
+            )
+            bias = self.bias.to(x.dtype) if self.bias is not None else None
+            return F.linear(x, w, bias)
+
+        blocks_per_row = (self.in_features + 7) // 8
+        out_chunks = []
+        for r in range(0, self.out_features, chunk_rows):
+            r_end = min(self.out_features, r + chunk_rows)
+            w_chunk = unpack_spherical_code(
+                self.vcore_sph_idx[r * blocks_per_row : r_end * blocks_per_row],
+                self.vcore_sph_rad[r * blocks_per_row : r_end * blocks_per_row],
+                (r_end - r, self.in_features),
+                lattice="e8",
+                dtype=x.dtype,
+            )
+            b_chunk = self.bias[r:r_end].to(x.dtype) if self.bias is not None else None
+            out_chunks.append(F.linear(x, w_chunk, b_chunk))
+        return torch.cat(out_chunks, dim=-1)
 
 
 class VCoreIntegerRMSNorm(nn.Module):
@@ -524,7 +541,19 @@ def inject_vcore_layers(
                 for p in parts[:-1]:
                     parent = getattr(parent, p)
                 setattr(parent, parts[-1], sph_emb)
+            elif f"{w_key}.vcore_packed" in state_dict:
+                packed = state_dict[f"{w_key}.vcore_packed"]
+                scales = state_dict[f"{w_key}.vcore_scales"].to(torch.float32)
+                num_emb, emb_dim = map(int, state_dict[f"{w_key}.vcore_shape"].tolist())
+                g_size = int(state_dict[f"{w_key}.vcore_group"].item())
+                bits = int(state_dict[f"{w_key}.vcore_bits"].item()) if f"{w_key}.vcore_bits" in state_dict else 2
+                tot = num_emb * emb_dim
+                pad = ((tot + g_size - 1) // g_size) * g_size
+                grid = unpack_uint8_to_ternary(packed, (pad,)) if bits == 2 else unpack_uint8_to_int4(packed, (pad,))
+                w_restored = (grid.reshape(-1, g_size) * scales.unsqueeze(1)).reshape(-1)[:tot].reshape(num_emb, emb_dim)
+                module.weight = nn.Parameter(w_restored.to(module.weight.dtype), requires_grad=False)
 
+        
         # 3. В режиме integer_only подменяем RMSNorm на целочисленный VCoreIntegerRMSNorm
         elif integer_only and hasattr(module, "weight") and "RMSNorm" in type(module).__name__:
             eps = float(getattr(module, "variance_epsilon", getattr(module, "eps", 1e-6)))
@@ -549,6 +578,7 @@ def load_vcore_causal_lm(
     device: str = "cpu",
     dtype: torch.dtype = torch.float16,
     integer_only: bool = False,
+    trust_remote_code: bool = False,
 ):
     from transformers import AutoConfig, AutoModelForCausalLM
 
@@ -564,9 +594,9 @@ def load_vcore_causal_lm(
     except ImportError:
         ctx = nullcontext()
 
-    config = AutoConfig.from_pretrained(model_dir)
+    config = AutoConfig.from_pretrained(model_dir, trust_remote_code=trust_remote_code)
     with ctx:
-        model = AutoModelForCausalLM.from_config(config, dtype=dtype)
+        model = AutoModelForCausalLM.from_config(config, dtype=dtype, trust_remote_code=trust_remote_code)
 
     shard_files = sorted(glob.glob(os.path.join(model_dir, "*.safetensors")))
     if not shard_files:
@@ -600,8 +630,12 @@ class VCoreModelForCausalLM:
         device: str = "cpu",
         dtype: torch.dtype = torch.float16,
         integer_only: bool = False,
+        trust_remote_code: bool = False,
     ):
         return load_vcore_causal_lm(
-            model_dir=model_dir, device=device, dtype=dtype, integer_only=integer_only
-            )
-                
+            model_dir=model_dir,
+            device=device,
+            dtype=dtype,
+            integer_only=integer_only,
+            trust_remote_code=trust_remote_code,
+        )
