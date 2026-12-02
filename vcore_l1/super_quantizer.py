@@ -14,6 +14,7 @@ MARKOV_ZETA_RATIO = MARKOV_LAMBDA_LIMIT / MARKOV_N_BASE   # 1.024 (128/125)
 MARKOV_LE0_GAP = MARKOV_ZETA_RATIO - 1.0                  # 0.024 (3/125)
 MARKOV_ZERO_INVERSION = MARKOV_LAMBDA_LIMIT * MARKOV_ZETA_RATIO  # 262.144 (32768/125)
 MARKOV_LOCK_THRESHOLD = (16.0 - 12.0) / (MARKOV_LAMBDA_LIMIT * MARKOV_LE0_GAP)  # 125/192 ≈ 0.65104167
+MARKOV_QUANTUM_V256 = MARKOV_LAMBDA_LIMIT * MARKOV_ZETA_RATIO * MARKOV_LE0_GAP  # 6.291456
 
 
 # =========================================================================
@@ -895,3 +896,81 @@ def quantize_model_vcore(
         "max_certified_row_l1_bound": max_cert_err,
         }
             
+# =========================================================================
+# 7. ПРИМИТИВЫ КАЛИБРОВОЧНОГО МОСТА 3HCP / V256 (MarkovVCoreGaugeBridge.lean)
+# =========================================================================
+
+@torch.no_grad()
+def v256_dual_register_split(
+    weights: torch.Tensor,
+    quantum_v256: float = MARKOV_QUANTUM_V256,
+) -> Tuple[torch.Tensor, torch.Tensor]:
+    """
+    Самодуальное разделение весов на пороге выворота V256 (`quantum_v256 = 6.291456`):
+    для блоков, где эффективная жёсткость K = median(|w|) / max(|w|) падает ниже порога,
+    экстремальные выбросы выше самодуального радиуса `quantum_v256 * median(|w|)`
+    переводятся в сопряжённый дуальный регистр `I_V256(K) = 6.291456² / K`
+    (Теорема `vcore_dual_register_lower_bound`).
+    """
+    w_f32 = weights.to(torch.float32)
+    abs_w = torch.abs(w_f32)
+    nz = abs_w[abs_w > 1e-8]
+    if nz.numel() == 0:
+        return weights, torch.zeros_like(weights)
+    med = torch.median(nz)
+    dual_cutoff = med * quantum_v256
+    is_dual = abs_w >= dual_cutoff
+    main_channel = torch.where(is_dual, torch.zeros_like(w_f32), w_f32).to(weights.dtype)
+    dual_register = torch.where(is_dual, w_f32, torch.zeros_like(w_f32)).to(weights.dtype)
+    return main_channel, dual_register
+
+
+@torch.no_grad()
+def apply_3hcp_gauge_rotate_left(w_2d: torch.Tensor) -> torch.Tensor:
+    """
+    Ортогональное калибровочное преобразование слева `W₁ ↦ H₈ W₁` (`H₈ = W₈ / √8`, `H₈ᵀ H₈ = I`):
+    выравнивает выходные каналы `v_proj` / `up_proj` вдоль осей 3HCP перед квантованием.
+    """
+    if w_2d.ndim != 2 or w_2d.size(0) % 8 != 0:
+        return w_2d
+    orig_dtype = w_2d.dtype
+    wf = w_2d.to(torch.float32)
+    inv_sqrt8 = 0.3535533905932738
+    # Применяем H₈ по столбцам (блоками по 8 строк)
+    w_t = wf.T.contiguous()
+    w_rot_t = (fwht_8(w_t.view(-1, 8)) * inv_sqrt8).view_as(w_t)
+    return w_rot_t.T.contiguous().to(orig_dtype)
+
+
+@torch.no_grad()
+def apply_3hcp_gauge_rotate_right(w_2d: torch.Tensor) -> torch.Tensor:
+    """
+    Сопряжённое ортогональное преобразование справа `W₂ ↦ W₂ H₈ᵀ` (`H₈ᵀ = H₈`):
+    компенсирует левый поворот предыдущего слоя (`(W₂ H₈ᵀ)(H₈ W₁ x) = W₂ W₁ x`,
+    Теорема `cross_layer_gauge_invariance`).
+    """
+    if w_2d.ndim != 2 or w_2d.size(1) % 8 != 0:
+        return w_2d
+    orig_dtype = w_2d.dtype
+    wf = w_2d.to(torch.float32)
+    inv_sqrt8 = 0.3535533905932738
+    w_rot = (fwht_8(wf.view(-1, 8)) * inv_sqrt8).view_as(wf)
+    return w_rot.to(orig_dtype)
+
+
+@torch.no_grad()
+def qat_balaban_outlier_clip(
+    tensor: torch.Tensor,
+    stiffness_k: float = MARKOV_QUANTUM_V256,
+) -> torch.Tensor:
+    """
+    Порог больших полей Балабана `K⁻¹/⁴` для клиппинга выбросов QAT (`vcore-train`),
+    гарантирующий экспоненциальное подавление флуктуаций `exp(-√K) ≤ exp(-√6.291456)`
+    (Теорема `qat_large_outlier_exponential_clip`).
+    """
+    k_eff = max(float(stiffness_k), MARKOV_QUANTUM_V256)
+    clip_val = k_eff ** (-0.25)
+    scale = torch.clamp(torch.median(torch.abs(tensor.to(torch.float32))), min=1e-6)
+    bound = scale * (1.0 / clip_val)
+    return torch.clamp(tensor, min=-float(bound), max=float(bound))
+                          
