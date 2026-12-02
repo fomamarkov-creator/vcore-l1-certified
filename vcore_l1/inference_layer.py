@@ -17,7 +17,7 @@ from .safetensors_quantizer import (
     pack_int4_to_uint8,
     unpack_uint8_to_int4,
 )
-from .super_quantizer import MARKOV_LAMBDA_LIMIT, MARKOV_LE0_GAP
+from .super_quantizer import MARKOV_LAMBDA_LIMIT, MARKOV_LE0_GAP, hcp12_isotropic_smooth
 from .v5_engine import (
     integer_only_rmsnorm,
     pack_spherical_code,
@@ -120,6 +120,8 @@ class VCoreKVCacheQuantizer:
     def compress_kv(self, kv_tensor: torch.Tensor) -> Tuple[torch.Tensor, torch.Tensor, Tuple[int, ...]]:
         orig_shape = tuple(kv_tensor.shape)
         work_kv = self._apply_electric_lock_stabilizer(kv_tensor) if self.electric_lock else kv_tensor
+        if self.electric_lock and work_kv.size(-1) >= 12:
+            work_kv = hcp12_isotropic_smooth(work_kv, alpha=0.024)
 
         if self.mode == "spherical":
             sp_idx, sp_rad, shape, _ = pack_spherical_code(
@@ -204,9 +206,44 @@ class VCoreDynamicCache:
         k_full = torch.cat([k_prev, key_states], dim=-2)
         v_full = torch.cat([v_prev, value_states], dim=-2)
 
-        self.key_cache[layer_idx] = (*self.kv_q.compress_kv(k_full), key_states.dtype)
-        self.value_cache[layer_idx] = (*self.kv_q.compress_kv(v_full), value_states.dtype)
+        # По Теореме 3.1 (kv_cache_3hcp_drift_lt_twice_step) не пересжимаем уже квантованный префикс,
+        # если размерность батча/голов совпадает: квантуем только новый токен-шаг и склеиваем буферы.
+        old_k_pk, old_k_sc, old_k_sh, old_k_dt = self.key_cache[layer_idx]
+        old_v_pk, old_v_sc, old_v_sh, old_v_dt = self.value_cache[layer_idx]
+        step_tokens = key_states.size(-2)
+        per_tok_elems = 1
+        for d in key_states.shape[:-2]:
+            per_tok_elems *= d
+        per_tok_elems *= key_states.shape[-1]
+
+        can_append_exact = (
+            self.kv_q.mode != "spherical"
+            and (per_tok_elems % self.kv_q.group_size == 0)
+            and ((per_tok_elems * step_tokens) % 4 == 0)
+        )
+        if can_append_exact:
+            new_k_pk, new_k_sc, _ = self.kv_q.compress_kv(key_states)
+            new_v_pk, new_v_sc, _ = self.kv_q.compress_kv(value_states)
+            merged_k_sh = (*old_k_sh[:-2], old_k_sh[-2] + step_tokens, old_k_sh[-1])
+            merged_v_sh = (*old_v_sh[:-2], old_v_sh[-2] + step_tokens, old_v_sh[-1])
+            self.key_cache[layer_idx] = (
+                torch.cat([old_k_pk, new_k_pk], dim=0),
+                torch.cat([old_k_sc, new_k_sc], dim=0),
+                merged_k_sh,
+                old_k_dt,
+            )
+            self.value_cache[layer_idx] = (
+                torch.cat([old_v_pk, new_v_pk], dim=0),
+                torch.cat([old_v_sc, new_v_sc], dim=0),
+                merged_v_sh,
+                old_v_dt,
+            )
+        else:
+            self.key_cache[layer_idx] = (*self.kv_q.compress_kv(k_full), key_states.dtype)
+            self.value_cache[layer_idx] = (*self.kv_q.compress_kv(v_full), value_states.dtype)
+
         return k_full, v_full
+
 
     def get_seq_length(self, layer_idx: int = 0) -> int:
         return self._seen_tokens
