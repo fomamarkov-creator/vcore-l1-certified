@@ -449,8 +449,8 @@ def repack_safetensors_layerwise(
 
     layer_bpw_budgets: Dict[str, float] = {}
     if target_bpw is not None:
-        from .super_quantizer import allocate_mixed_lattice
         specs = []
+        total_params = 0
         for k_name in state_dict.keys():
             t_obj = state_dict[k_name]
             if (
@@ -461,17 +461,25 @@ def repack_safetensors_layerwise(
                 and "lm_head" not in k_name
             ):
                 sens = (
-                    0.025
+                    2.0
                     if any(tag in k_name for tag in (".q_proj.", ".k_proj.", ".v_proj.", ".o_proj.", ".down_proj."))
-                    else 0.015
+                    else 1.0
                 )
-                specs.append((k_name, int(t_obj.numel()), sens))
-        if specs:
-            alloc_list, _ = allocate_mixed_lattice(specs, target_avg_bpw=float(target_bpw))
-            for item in alloc_list:
-                l_key = item["name"]
-                assigned_bpw = float(item["bpw"])
-                layer_bpw_budgets[l_key] = 0.36 if assigned_bpw <= 1.1 else (0.24 if assigned_bpw <= 2.0 else 0.14)
+                n_el = int(t_obj.numel())
+                specs.append((k_name, n_el, sens))
+                total_params += n_el
+        if specs and total_params > 0:
+            # Сортируем слои от самых чувствительных к наименее чувствительным
+            specs.sort(key=lambda x: x[2], reverse=True)
+            cur_bits = sum(n_el * 1.585 for _, n_el, _ in specs)
+            target_bits = total_params * float(target_bpw)
+            for l_key, n_el, _ in specs:
+                if cur_bits < target_bits:
+                    # Повышаем бюджет точности чувствительному слою (перевод в INT4 ~ 4.0 bpw)
+                    layer_bpw_budgets[l_key] = 0.14
+                    cur_bits += n_el * (4.0 - 1.585)
+                else:
+                    layer_bpw_budgets[l_key] = 0.24 if float(target_bpw) >= 1.5 else 0.36
 
     tomogram: Dict[str, Dict[str, Any]] = {}
     if use_tomography:
