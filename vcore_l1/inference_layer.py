@@ -512,7 +512,7 @@ class VCoreLinear(nn.Module):
             if self.bias is not None:
                 out = out + self.bias.to(x.dtype)
             return out.reshape(*orig_shape[:-1], self.out_features)
-            if self.bits == 4 and (not self.has_hadamard) and getattr(self, "_cached_w_int4", None) is not None:
+        if self.bits == 4 and (not self.has_hadamard) and getattr(self, "_cached_w_int4", None) is not None:
             return F.linear(
                 x,
                 self._cached_w_int4,
