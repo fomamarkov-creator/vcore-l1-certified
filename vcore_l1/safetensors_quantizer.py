@@ -11,7 +11,6 @@ import torch
 from safetensors import safe_open
 from safetensors.torch import load_file, save_file
 from .cuda_quantizer import VCoreTernaryQuantizer, _weighted_median_1d
-from .v5_engine import apply_cross_layer_compensation, pack_spherical_codе
 from .optimus_projector import apply_optimus_resonance_filter
 from .super_quantizer import (
     hcp12_isotropic_smooth,
@@ -436,6 +435,8 @@ def repack_safetensors_layerwise(
     progress_callback: Optional[Any] = None,
     **kwargs: Any,
 ) -> Dict[str, Any]:
+    from .v5_engine import apply_cross_layer_compensation, pack_spherical_code
+
     work_device = device or ("cuda" if torch.cuda.is_available() else "cpu")
     state_dict = LazySafeDict(input_path)
     out_tensors: Dict[str, torch.Tensor] = {}
