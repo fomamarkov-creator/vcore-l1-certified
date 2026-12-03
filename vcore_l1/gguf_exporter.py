@@ -13,6 +13,7 @@ from .safetensors_quantizer import (
     unpack_uint8_to_ternary,
     unpack_uint8_to_int4,
 )
+from .super_quantizer import fwht_8
 
 
 def _map_hf_to_gguf_name(hf_name: str, arch: str) -> Optional[str]:
@@ -93,6 +94,7 @@ def _restore_vcore_tensor_to_fp32(
             lattice="e8",
             dtype=torch.float32,
         )
+
         return restored.cpu().numpy().astype(np.float32), 4, False
 
     packed = state_dict[f"{base_key}.vcore_packed"]
@@ -117,6 +119,10 @@ def _restore_vcore_tensor_to_fp32(
     if has_perm and restored.ndim == 2:
         inv_perm = torch.argsort(perm.to(torch.int64))
         restored = restored.index_select(1, inv_perm)
+    if f"{base_key}.vcore_hadamard" in state_dict and restored.ndim == 2 and (restored.size(1) % 8 == 0):
+        # W_stored = W_orig @ H8^T  =>  W_orig = W_stored @ H8 (H8 симметрична и ортогональна)
+        restored = (fwht_8(restored.view(-1, 8)) * 0.3535533905932738).view_as(restored)
+
 
     return restored.cpu().numpy().astype(np.float32), bits, has_perm
 
