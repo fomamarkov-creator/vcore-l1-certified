@@ -45,6 +45,8 @@ def main():
     parser.add_argument("--optimus-qr", action="store_true", help="Дополнительно применить ортогональный QR-проектор Q (zeta=1.024)")
     parser.add_argument("--calibrate", action="store_true", help="Трёхдоменный селективный контроль блоков (Код / Литература / Философия) с автоматическим откатом перед упаковкой")
     parser.add_argument("--gauge-bridge", action="store_true", help="Включить калибровочный мост 3HCP/V256 (ортогональное выравнивание слоёв H₈ + 3HCP-префильтр)")
+    parser.add_argument("--online-hadamard", action="store_true", help="Включить онлайн-поворот Адамара H₈ для одиночных слоёв (q_proj, k_proj, gate_proj)")
+    parser.add_argument("--target-bpw", type=float, default=None, help="Целевой средний битрейт модели (бит/вес, например 1.75) через планировщик allocate_mixed_lattice")
 
     args = parser.parse_args()
 
@@ -104,6 +106,8 @@ def main():
             optimus_qr=args.optimus_qr,
             optimus_allowed_blocks=allowed_blocks,
             gauge_bridge=args.gauge_bridge,
+            online_hadamard=args.online_hadamard,
+            target_bpw=args.target_bpw,
         )
     elif os.path.isdir(args.input):
         stats = repack_sharded_model(
@@ -124,6 +128,8 @@ def main():
             optimus_qr=args.optimus_qr,
             optimus_allowed_blocks=allowed_blocks,
             gauge_bridge=args.gauge_bridge,
+            online_hadamard=args.online_hadamard,
+            target_bpw=args.target_bpw,
         )
     else:
         stats = repack_safetensors_layerwise(
@@ -144,6 +150,8 @@ def main():
             optimus_qr=args.optimus_qr,
             optimus_allowed_blocks=allowed_blocks,
             gauge_bridge=args.gauge_bridge,
+            online_hadamard=args.online_hadamard,
+            target_bpw=args.target_bpw,
         )
 
     print("=== V-CORE L1-CERTIFIED COMPRESSION REPORT ===")
