@@ -432,6 +432,8 @@ def repack_safetensors_layerwise(
     optimus_qr: bool = False,
     optimus_allowed_blocks: Optional[Set[int]] = None,
     gauge_bridge: bool = False,
+    online_hadamard: bool = False,
+    target_bpw: Optional[float] = None,
     progress_callback: Optional[Any] = None,
     **kwargs: Any,
 ) -> Dict[str, Any]:
@@ -444,6 +446,32 @@ def repack_safetensors_layerwise(
     if target_vram_gb is not None:
         est_err = _estimate_max_rel_error_for_budget(state_dict, target_vram_gb, group_size, theta=theta)
         max_rel_error = min(max_rel_error, est_err)
+
+    layer_bpw_budgets: Dict[str, float] = {}
+    if target_bpw is not None:
+        from .super_quantizer import allocate_mixed_lattice
+        specs = []
+        for k_name in state_dict.keys():
+            t_obj = state_dict[k_name]
+            if (
+                t_obj.is_floating_point()
+                and t_obj.ndim == 2
+                and t_obj.numel() >= 64
+                and "embed_tokens" not in k_name
+                and "lm_head" not in k_name
+            ):
+                sens = (
+                    0.025
+                    if any(tag in k_name for tag in (".q_proj.", ".k_proj.", ".v_proj.", ".o_proj.", ".down_proj."))
+                    else 0.015
+                )
+                specs.append((k_name, int(t_obj.numel()), sens))
+        if specs:
+            alloc_list, _ = allocate_mixed_lattice(specs, target_avg_bpw=float(target_bpw))
+            for item in alloc_list:
+                l_key = item["name"]
+                assigned_bpw = float(item["bpw"])
+                layer_bpw_budgets[l_key] = 0.36 if assigned_bpw <= 1.1 else (0.24 if assigned_bpw <= 2.0 else 0.14)
 
     tomogram: Dict[str, Dict[str, Any]] = {}
     if use_tomography:
@@ -533,7 +561,9 @@ def repack_safetensors_layerwise(
                 layer_max_err = min(layer_max_err, 0.14)
             elif verdict == "E8_LATTICE_SUB1BIT":
                 layer_max_err = max(layer_max_err, 0.36)
-                gauge_rotated_sources: Set[str] = set()
+
+        if name in layer_bpw_budgets:
+            layer_max_err = layer_bpw_budgets[name]
                 
         if tensor.ndim != 2 or tensor.numel() < 64:
             out_tensors[name] = tensor.cpu()
@@ -579,6 +609,17 @@ def repack_safetensors_layerwise(
             if src_u in gauge_rotated_sources and w_f32.size(1) % 8 == 0:
                 w_f32 = apply_3hcp_gauge_rotate_right(w_f32)
                 gauge_aligned_pairs += 1
+
+        use_online_hadamard_here = False
+        if (
+            online_hadamard
+            and (name not in gauge_rotated_sources)
+            and not name.endswith(".self_attn.o_proj.weight")
+            and not name.endswith(".mlp.down_proj.weight")
+            and (w_f32.size(1) % 8 == 0)
+        ):
+            w_f32 = apply_3hcp_gauge_rotate_right(w_f32)
+            use_online_hadamard_here = True
 
         if cross_layer_comp:
             src_name = None
@@ -640,9 +681,9 @@ def repack_safetensors_layerwise(
         out_tensors[f"{name}.vcore_bits"] = torch.tensor([used_bits], dtype=torch.int64)
 
         packed_b = packed.numel() + scales.numel() * 2 + 32
-        if perm is not None:
-            out_tensors[f"{name}.vcore_perm"] = perm.cpu()
-            packed_b += perm.numel() * 8
+        if use_online_hadamard_here:
+            out_tensors[f"{name}.vcore_hadamard"] = torch.tensor([1], dtype=torch.uint8)
+            packed_b += 1
 
         total_packed_bytes += packed_b
         if used_bits == 2:
@@ -700,6 +741,8 @@ def repack_sharded_model(
     optimus_qr: bool = False,
     optimus_allowed_blocks: Optional[Set[int]] = None,
     gauge_bridge: bool = False,
+    online_hadamard: bool = False,
+    target_bpw: Optional[float] = None,
     progress_callback: Optional[Any] = None,
     **kwargs: Any,
 ) -> Dict[str, Any]:
@@ -769,8 +812,11 @@ def repack_sharded_model(
             optimus_theta=optimus_theta,
             optimus_qr=optimus_qr,
             optimus_allowed_blocks=optimus_allowed_blocks,
-            gauge_bridge=gauge_bridge
+            gauge_bridge=gauge_bridge,
+            online_hadamard=online_hadamard,
+            target_bpw=target_bpw,
         )
+
         for k in (
             "quantized_158bit_layers",
             "quantized_int4_layers",
@@ -823,6 +869,8 @@ def repack_hf_hub_model(
     optimus_qr: bool = False,
     optimus_allowed_blocks: Optional[Set[int]] = None,
     gauge_bridge: bool = False,
+    online_hadamard: bool = False,
+    target_bpw: Optional[float] = None,
     progress_callback: Optional[Any] = None,
     **kwargs: Any,
 ) -> Dict[str, Any]:
@@ -894,7 +942,10 @@ def repack_hf_hub_model(
                 optimus_qr=optimus_qr,
                 optimus_allowed_blocks=optimus_allowed_blocks,
                 gauge_bridge=gauge_bridge,
+                online_hadamard=online_hadamard,
+                target_bpw=target_bpw,
             )
+
             for k in (
                 "quantized_158bit_layers",
                 "quantized_int4_layers",
