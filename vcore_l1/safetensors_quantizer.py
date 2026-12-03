@@ -595,45 +595,18 @@ def repack_safetensors_layerwise(
             if was_opt:
                 optimus_layers += 1
 
-        # Динамический калибровочный мост: работает либо по явному флагу gauge_bridge=True,
-        # либо автоматически по рекомендации ЭМРТ-томографа (tomogram[name]["use_gauge_bridge"])
-        auto_gauge_src = (
+        # Унифицированный инвариантный калибровочный поворот H₈ (справа по входу + онлайн в VCoreLinear)
+        auto_gauge_here = (
             use_tomography
             and name in tomogram
             and bool(tomogram[name].get("use_gauge_bridge", False))
         )
-        if name.endswith(".self_attn.v_proj.weight") or name.endswith(".mlp.up_proj.weight"):
-            if (gauge_bridge or auto_gauge_src) and w_f32.size(0) % 8 == 0:
-                w_f32 = hcp12_isotropic_smooth(w_f32, alpha=0.024)
-                w_f32 = apply_3hcp_gauge_rotate_left(w_f32)
-                gauge_rotated_sources.add(name)
-        elif name.endswith(".self_attn.o_proj.weight"):
-            src_v = name.replace(".self_attn.o_proj.weight", ".self_attn.v_proj.weight")
-            if src_v in gauge_rotated_sources and w_f32.size(1) % 8 == 0:
-                w_f32 = apply_3hcp_gauge_rotate_right(w_f32)
-                gauge_aligned_pairs += 1
-        if name.endswith(".self_attn.v_proj.weight"):
-            o_name = name.replace(".self_attn.v_proj.weight", ".self_attn.o_proj.weight")
-            if (gauge_bridge or auto_gauge_src) and o_name in state_dict and w_f32.size(0) == state_dict[o_name].size(1) and w_f32.size(0) % 8 == 0:
-                w_f32 = hcp12_isotropic_smooth(w_f32, alpha=0.024)
-                w_f32 = apply_3hcp_gauge_rotate_left(w_f32)
-                gauge_rotated_sources.add(name)
-        elif name.endswith(".mlp.up_proj.weight"):
-            if (gauge_bridge or auto_gauge_src) and w_f32.size(0) % 8 == 0:
-                w_f32 = hcp12_isotropic_smooth(w_f32, alpha=0.024)
-                w_f32 = apply_3hcp_gauge_rotate_left(w_f32)
-                gauge_rotated_sources.add(name)
-
         use_online_hadamard_here = False
-        if (
-            online_hadamard
-            and (name not in gauge_rotated_sources)
-            and not name.endswith(".self_attn.o_proj.weight")
-            and not name.endswith(".mlp.down_proj.weight")
-            and (w_f32.size(1) % 8 == 0)
-        ):
+        if (online_hadamard or gauge_bridge or auto_gauge_here) and (w_f32.size(1) % 8 == 0):
+            w_f32 = hcp12_isotropic_smooth(w_f32, alpha=0.024)
             w_f32 = apply_3hcp_gauge_rotate_right(w_f32)
             use_online_hadamard_here = True
+            gauge_aligned_pairs += 1
 
         if cross_layer_comp:
             src_name = None
@@ -652,10 +625,6 @@ def repack_safetensors_layerwise(
                         theta=optimus_theta,
                         use_qr_projector=optimus_qr,
                         allowed_blocks=optimus_allowed_blocks,
-                    )
-                if src_name in gauge_rotated_sources:
-                    w1_orig = apply_3hcp_gauge_rotate_left(
-                        hcp12_isotropic_smooth(w1_orig, alpha=0.024)
                     )
 
                 w1_quant = quant_cache[src_name].to(device=work_device, dtype=torch.float32)
@@ -693,8 +662,10 @@ def repack_safetensors_layerwise(
         out_tensors[f"{name}.vcore_shape"] = torch.tensor(list(tensor.shape), dtype=torch.int64)
         out_tensors[f"{name}.vcore_group"] = torch.tensor([used_g], dtype=torch.int64)
         out_tensors[f"{name}.vcore_bits"] = torch.tensor([used_bits], dtype=torch.int64)
+        if use_online_hadamard_here:
+            out_tensors[f"{name}.vcore_hadamard"] = torch.tensor([1], dtype=torch.int64)
 
-        packed_b = packed.numel() + scales.numel() * 2 + 32
+        packed_b = packed.numel() + scales.numel() * 2 + 32 + (8 if use_online_hadamard_here else 0)
         if perm is not None:
             out_tensors[f"{name}.vcore_perm"] = perm.cpu()
             packed_b += perm.numel() * 8
