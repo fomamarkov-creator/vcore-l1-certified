@@ -204,6 +204,7 @@ def scan_model_tomography(
                 "hot_heads": "N/A",
                 "mean_impedance": 1.0,
                 "hadamard_gain": 1.0,
+                "use_gauge_bridge": False,
                 "recommended_mode": "FP16_PROTECTED",
             }
             continue
@@ -254,7 +255,14 @@ def scan_model_tomography(
             (torch.max(torch.abs(w_rot)) / torch.clamp(torch.median(torch.abs(w_rot)), min=1e-6)).item()
         )
         hadamard_gain = in_peak_ratio / max(rot_peak_ratio, 1e-6)
-
+        # Динамический вердикт калибровочного моста 3HCP/V256:
+        # включается для слоёв с выраженными выбросами (пик-фактор > 18.0) и выигрышем Адамара > 1.15
+        use_gauge = bool(
+            (w.size(0) % 8 == 0)
+            and (w.size(1) % 8 == 0)
+            and (max(in_peak_ratio, out_peak_ratio) > 18.0)
+            and (hadamard_gain > 1.15)
+        )
         # Вердикт томографа по оптимальному режиму сжатия слоя
         if "embed_tokens" in name or "lm_head" in name:
             rec_mode = "FP16_PROTECTED"
@@ -273,6 +281,7 @@ def scan_model_tomography(
             "hot_heads": f"{hot_heads}/{total_heads}" if total_heads > 0 else "N/A",
             "mean_impedance": round(mean_impedance, 2),
             "hadamard_gain": round(hadamard_gain, 2),
+            "use_gauge_bridge": use_gauge,
             "recommended_mode": rec_mode,
         }
 
