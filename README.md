@@ -382,6 +382,9 @@ vcore-train --model Qwen/Qwen2.5-1.5B --data ./train.jsonl --output ./qwen_qat -
 ```
 # Run paired cold-cache A/B benchmark (FP32 vs BitNet vs V-CORE 1.58-bit vs Sub-1-Bit E8 LUT)
 
+• --online-hadamard: applies fast online 8-point Walsh–Hadamard rotations (fwht_8) to standalone projections (q_proj, k_proj, gate_proj) during inference (VCoreLinear), suppressing activation/weight outliers across every layer in the network.
+
+• --target-bpw <float>: automatically allocates per-layer error budgets via allocate_mixed_lattice to hit a target average bit-width (e.g. --target-bpw 1.75) while prioritizing sensitive attention projections.
 ```
 vcore-bench --hidden-size 4096 --out-size 4096 --steps 30 --ab-compare
 ```
