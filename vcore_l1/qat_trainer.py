@@ -7,8 +7,14 @@ import torch.nn as nn
 import torch.nn.functional as F
 from .cuda_quantizer import VCoreTernaryQuantizer
 from .inference_layer import VCoreLinear
-from .super_quantizer import MARKOV_LAMBDA_LIMIT, MARKOV_LE0_GAP, fwht_8, quantize_e8_lattice
-
+from .super_quantizer import (
+    MARKOV_LAMBDA_LIMIT,
+    MARKOV_LE0_GAP,
+    MARKOV_QUANTUM_V256,
+    fwht_8,
+    quantize_e8_lattice,
+    qat_balaban_outlier_clip,
+)
 
 class VCoreQATLinear(nn.Module):
     """
@@ -71,6 +77,17 @@ class VCoreQATLinear(nn.Module):
             wrapped = torch.remainder(abs_w, MARKOV_LAMBDA_LIMIT) * MARKOV_LE0_GAP
             self.weight.copy_(torch.where(overflow, signs * wrapped, self.weight))
         return count
+        
+    @torch.no_grad()
+    def apply_balaban_field_clip(self, stiffness_k: float = MARKOV_QUANTUM_V256) -> None:
+        """
+        Ограничивает выбросы теневых весов на пороге больших полей Балабана K⁻¹/⁴
+        (Module 25, Теорема `qat_large_outlier_exponential_clip`), предотвращая
+        расходимость Straight-Through Estimator при K >= 6.291456.
+        """
+        clipped = qat_balaban_outlier_clip(self.weight, stiffness_k=stiffness_k)
+        self.weight.copy_(clipped)
+
 
     def _quantize_ste(self, w: torch.Tensor) -> torch.Tensor:
         with torch.no_grad():
@@ -152,8 +169,9 @@ def train_vcore_step(
     input_ids: torch.Tensor,
     labels: torch.Tensor,
     l1_weight_decay: float = 1e-4,
+    balaban_clip: bool = True,
 ) -> float:
-    """Выполняет один шаг обучения QAT / Pretraining с проксимальным ℓ₁-регуляризатором и модулярным сбросом."""
+    """Выполняет один шаг обучения QAT / Pretraining с проксимальным ℓ₁-регуляризатором, модулярным сбросом и клиппингом Балабана."""
     model.train()
     optimizer.zero_grad(set_to_none=True)
     outputs = model(input_ids=input_ids, labels=labels)
@@ -176,6 +194,9 @@ def train_vcore_step(
         for mod in model.modules():
             if isinstance(mod, VCoreQATLinear):
                 mod.apply_modular_plateau_reset()
+                if balaban_clip:
+                    mod.apply_balaban_field_clip()
 
     return float(loss.item())
+
             
