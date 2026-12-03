@@ -310,7 +310,7 @@ def _estimate_max_rel_error_for_budget(
         layer_profiles = []
         fixed_bytes = 0
         for name, t in state_dict.items():
-            if not t.is_floating_point() or t.ndim < 2 or t.numel() < 64 or "embed_tokens" in name or "lm_head" in name:
+            if not t.is_floating_point() or t.ndim < 2 or t.numel() < 64 or "embed" in name or "lm_head" in name:
                 fixed_bytes += t.numel() * t.element_size()
                 continue
             w_f32 = t.to(device=work_device, dtype=torch.float32)
@@ -457,9 +457,10 @@ def repack_safetensors_layerwise(
                 t_obj.is_floating_point()
                 and t_obj.ndim == 2
                 and t_obj.numel() >= 64
-                and "embed_tokens" not in k_name
+                and "embed" not in k_name
                 and "lm_head" not in k_name
             ):
+
                 sens = (
                     2.0
                     if any(tag in k_name for tag in (".q_proj.", ".k_proj.", ".v_proj.", ".o_proj.", ".down_proj."))
@@ -533,7 +534,7 @@ def repack_safetensors_layerwise(
             _notify(idx, total_keys, name, tensor, "RAW_INT", 0.0)
             continue
 
-        if "embed_tokens" in name or "lm_head" in name:
+        if "embed" in name or "lm_head" in name:
             has_separate_lm_head = ("lm_head.weight" in state_dict) or (len(state_dict) < 150)
             is_tiny_unit_test = (tensor.numel() < 1_000_000)
             use_sph_here = spherical_emb and (has_separate_lm_head or is_tiny_unit_test)
