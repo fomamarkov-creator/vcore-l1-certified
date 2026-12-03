@@ -85,7 +85,12 @@ def main():
             group_size=args.group_size,
             max_rel_error=args.max_rel_error,
             spherical_emb=True,
+            optimus_filter=use_optimus,
+            use_tomography=args.tomography,
+            gauge_bridge=args.gauge_bridge,
+            target_bpw=args.target_bpw,
         )
+
     elif args.hf_repo:
         stats = repack_hf_hub_model(
             repo_id=args.hf_repo,
