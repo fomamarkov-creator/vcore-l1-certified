@@ -320,12 +320,29 @@ def main():
             anisotropic=True,
         )
 
-        # Апгрейд 7: Модулярный сброс QAT в кольце Z/256Z
+        # Апгрейд 7: Модулярный сброс QAT в кольце Z/256Z и клиппинг Балабана (K⁻¹/⁴)
         qat_test = VCoreQATLinear(16, 8)
         with torch.no_grad():
             qat_test.weight[0, 0] = 300.0
         reset_cnt = qat_test.apply_modular_plateau_reset()
         assert reset_cnt == 1 and float(torch.abs(qat_test.weight[0, 0]).item()) < 256.0
+
+        with torch.no_grad():
+            qat_test.weight.normal_(0.0, 0.1)
+            qat_test.weight[0, 1] = 40.0
+        qat_test.apply_balaban_field_clip(stiffness_k=MARKOV_QUANTUM_V256)
+        assert float(torch.abs(qat_test.weight[0, 1]).item()) < 40.0
+
+        from vcore_l1 import train_vcore_step
+        opt_qat = torch.optim.SGD(qat_test.parameters(), lr=1e-3)
+        loss_val = train_vcore_step(
+            qat_test,
+            opt_qat,
+            torch.randn(2, 16),
+            torch.randint(0, 8, (2,)),
+            balaban_clip=True,
+        )
+        assert loss_val >= 0.0
 
         # Проверка резонансного сканера и многоканального ЭМРТ-томографа весов
         analyzer = MarkovMatrixAnalyzer()
@@ -365,7 +382,8 @@ def main():
         w_opt_skip, opt_skipped = apply_optimus_resonance_filter(w_opt_in, layer_name="model.layers.1.mlp.up_proj.weight", allowed_blocks={0})
         assert opt_ok is True and w_opt_out.shape == w_opt_in.shape
         assert opt_skipped is False and torch.equal(w_opt_skip, w_opt_in) and _extract_block_index("layers.12.self_attn") == 12
-                # Проверка Модуля 25 (MarkovVCoreGaugeBridge: Калибровочный мост 3HCP / V256)
+        
+        # Проверка Модуля 25 (MarkovVCoreGaugeBridge: Калибровочный мост 3HCP / V256)
         assert abs(MARKOV_QUANTUM_V256 - 6.291456) < 1e-6
         w_gauge = torch.randn(32, 64) * 0.1
         w_gauge[0, 0] = 15.0  # Выброс выше порога выворота 6.291456 * median
@@ -395,7 +413,8 @@ def main():
         cache_inc.update(ki1, vi1, layer_idx=0)
         ki_full, _ = cache_inc.update(ki2, vi2, layer_idx=0)
         assert ki_full.shape == (1, 2, 5, 64) and cache_inc.get_seq_length() == 5
-                # Проверка динамического авто-включения gauge_bridge в ЭМРТ-томографе
+        
+        # Проверка динамического авто-включения gauge_bridge в ЭМРТ-томографе
         w_spike = torch.randn(64, 64) * 0.02
         w_spike[0, 0] = 10.0  # Выброс с высоким пик-фактором (> 18.0)
         tomo_g = scan_model_tomography({"model.layers.0.mlp.up_proj.weight": w_spike})
