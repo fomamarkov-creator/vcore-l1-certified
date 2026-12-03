@@ -463,6 +463,7 @@ def repack_safetensors_layerwise(
     gauge_aligned_pairs = 0
 
     quant_cache: Dict[str, torch.Tensor] = {}
+    gauge_rotated_sources: Set[str] = set()
 
     def _notify(idx: int, total: int, l_name: str, tensor_obj: torch.Tensor, mode: str, rel_err: float = 0.0):
         if progress_callback is not None:
