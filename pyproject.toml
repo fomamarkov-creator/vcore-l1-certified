@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "vcore-l1-certified"
-version = "8.0.1"
+version = "6.0.1"
 description = "V-CORE (L1)-Certified: Formally Verified (Lean 4) 1.58-bit, E8/Λ32 Lattice, Integer-Only Q14 & QAT Engine"
 readme = "README.md"
 requires-python = ">=3.9"
