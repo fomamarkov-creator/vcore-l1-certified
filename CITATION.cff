@@ -1,9 +1,10 @@
 cff-version: 1.1.0
-message: "If you use V-CORE (l1)-Certified in your research or software, please cite it as below."
+message: "If you use this software, please cite it as below."
 authors:
-- family-names: Markov
-given-names: Efim Sergeevich
-orcid: https://orcid.org/0009-0005-2235-5464
-title: "V-CORE (l1)-Certified: Formally Verified Sub-1-Bit Lattice Quantization and l1 Metric Projection Complexity in Lean 4"
-version: v6.0.1
+  - family-names: Markov
+    given-names: Efim
+    orcid: https://orcid.org
+title: "vcore-l1-certified: Lean 4 Formally Verified L1-Median & Lattice Quantization Engine"
+version: v6.0.3
 date-released: 2026-12-03
+
