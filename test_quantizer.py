@@ -445,7 +445,56 @@ def main():
             check=True,
         )
         assert os.path.isfile(os.path.join(gauge_out, "model.safetensors"))
-        
+
+            # Проверка --online-hadamard, --target-bpw и chunked_kv_attention_scores
+        had_in = os.path.join(vlm_tmp, "had_in")
+        had_out = os.path.join(vlm_tmp, "had_out")
+        os.makedirs(had_in, exist_ok=True)
+        save_file(
+            {
+                "model.layers.0.self_attn.q_proj.weight": torch.randn(32, 64, dtype=torch.float16),
+                "model.layers.0.mlp.gate_proj.weight": torch.randn(64, 32, dtype=torch.float16),
+            },
+            os.path.join(had_in, "model.safetensors"),
+        )
+        subprocess.run(
+            [
+                "vcore-pack",
+                "--input", had_in,
+                "--output", had_out,
+                "--online-hadamard",
+                "--target-bpw", "1.75",
+            ],
+            check=True,
+        )
+        had_sd = load_file(os.path.join(had_out, "model.safetensors"))
+        assert "model.layers.0.self_attn.q_proj.weight.vcore_hadamard" in had_sd
+
+        class _TinyHadNet(nn.Module):
+            def __init__(self):
+                super().__init__()
+                self.q_proj = nn.Linear(64, 32, bias=False)
+            def forward(self, x):
+                return self.q_proj(x)
+
+        had_net = _TinyHadNet().to(torch.float16)
+        inject_vcore_layers(
+            had_net,
+            {
+                k.replace("model.layers.0.self_attn.", ""): v
+                for k, v in had_sd.items()
+                if "q_proj" in k
+            },
+        )
+        assert had_net.q_proj.has_hadamard is True
+        assert had_net(torch.randn(2, 64, dtype=torch.float16)).shape == (2, 32)
+
+        # Чанковый расчёт скоров внимания по сжатому KV-кэшу
+        cache_chk = VCoreDynamicCache(group_size=32, bits=4, electric_lock=True)
+        cache_chk.update(torch.randn(1, 2, 16, 64), torch.randn(1, 2, 16, 64), layer_idx=0)
+        q_chk = torch.randn(1, 2, 2, 64)
+        attn_scores = cache_chk.chunked_kv_attention_scores(q_chk, layer_idx=0, scale=0.125, chunk_tokens=8)
+        assert attn_scores.shape == (1, 2, 2, 16)
         
 
     
