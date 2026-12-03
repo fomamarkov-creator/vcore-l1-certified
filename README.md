@@ -385,6 +385,57 @@ vcore-train --model Qwen/Qwen2.5-1.5B --data ./train.jsonl --output ./qwen_qat -
 ```
 vcore-bench --hidden-size 4096 --out-size 4096 --steps 30 --ab-compare
 ```
+### Recommended CLI Recipes (v6.0 / Gauge Bridge & Tomography)
+
+#### 1. Maximum Quality + Dynamic Auto-Gauge (`--tomography` + `--optimus`)
+Automatically scans every layer with the EM-Tomograph, selects optimal bit-widths (`1.58-bit` / `INT4` / `E₈`), and dynamically enables the **3HCP / V256** H₈ gauge rotation only on high-outlier projection pairs:
+```bash
+vcore-pack \
+  --hf-repo Qwen/Qwen2.5-1.5B-Instruct \
+  --output ./qwen15_vcore_auto \
+  --optimus \
+  --tomography \
+  --max-rel-error 0.25
+```
+
+#### 2. Full-Model 3HCP / V256 Gauge Bridge + 3-Domain Calibration (`--calibrate` + `--gauge-bridge`)
+Applies selective 3-domain block verification (Code / Literature / Philosophy) and enforces conjugate H₈ orthogonal alignment across all coupled projection pairs (`v_proj → o_proj`, `up_proj → down_proj`):
+```bash
+vcore-pack \
+  --hf-repo Qwen/Qwen2.5-3B-Instruct \
+  --output ./qwen3_vcore_gauge \
+  --calibrate \
+  --gauge-bridge \
+  --spherical-emb \
+  --max-rel-error 0.25
+```
+
+#### 3. Single-File Lean 4 Certified `.vcore` Bundle + GGUF Export
+Packages the gauge-aligned model into a self-verifying `.vcore` archive (with Freivalds & Lean 4 passport) and exports a `.gguf` file for `llama.cpp` / Ollama in one command:
+```bash
+vcore-pack \
+  --input ./local_model_dir \
+  --output ./model_vcore_out \
+  --optimus \
+  --gauge-bridge \
+  --bundle ./model_certified.vcore \
+  --export-gguf ./model_vcore.gguf
+```
+
+#### 4. Python Inference with Non-Accumulating `VCoreDynamicCache` & QAT Training
+```python
+import torch
+from vcore_l1 import load_vcore_causal_lm, VCoreDynamicCache, convert_model_to_qat, train_vcore_step
+
+# Long-context inference with bounded <= 2*eps KV-cache drift
+model = load_vcore_causal_lm("./qwen15_vcore_auto", device="cuda", dtype=torch.float16)
+kv_cache = VCoreDynamicCache(group_size=32, bits=4, electric_lock=True)
+
+# QAT fine-tuning with Z/256Z modular reset & Balaban large-field clipping (K^-1/4)
+qat_model = convert_model_to_qat(model, group_size=32, mode="ternary")
+optimizer = torch.optim.AdamW(qat_model.parameters(), lr=1e-4)
+loss = train_vcore_step(qat_model, optimizer, input_ids, labels, balaban_clip=True)
+```
 
 
 ## Citation
