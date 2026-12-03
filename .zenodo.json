@@ -1,0 +1,20 @@
+{
+  "title": "vcore-l1-certified: Lean 4 Formally Verified L1-Median & Lattice Quantization Engine",
+  "upload_type": "software",
+  "description": "Formally verified neural network quantization engine over 3HCP hexagonal lattices, Z/256Z modular arithmetic, and E8/D4/BW32 spherical codes.",
+  "creators": [
+    {
+      "name": "Markov, Efim Sergeevich",
+      "orcid": "0009-0005-2235-5464"
+    }
+  ],
+  "license": "agpl-3.0-or-later",
+  "keywords": [
+    "quantization",
+    "lean4",
+    "formal-verification",
+    "llm",
+    "lattice-codes",
+    "pytorch"
+  ]
+}
