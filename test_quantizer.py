@@ -395,6 +395,29 @@ def main():
         cache_inc.update(ki1, vi1, layer_idx=0)
         ki_full, _ = cache_inc.update(ki2, vi2, layer_idx=0)
         assert ki_full.shape == (1, 2, 5, 64) and cache_inc.get_seq_length() == 5
+                # Проверка динамического авто-включения gauge_bridge в ЭМРТ-томографе
+        w_spike = torch.randn(64, 64) * 0.02
+        w_spike[0, 0] = 10.0  # Выброс с высоким пик-фактором (> 18.0)
+        tomo_g = scan_model_tomography({"model.layers.0.mlp.up_proj.weight": w_spike})
+        assert "use_gauge_bridge" in tomo_g["model.layers.0.mlp.up_proj.weight"]
+
+        # Проверка сквозного CLI-запуска vcore-pack с флагом --gauge-bridge
+        gauge_in = os.path.join(vlm_tmp, "gauge_in")
+        gauge_out = os.path.join(vlm_tmp, "gauge_out")
+        os.makedirs(gauge_in, exist_ok=True)
+        save_file(
+            {
+                "model.layers.0.mlp.up_proj.weight": torch.randn(64, 32, dtype=torch.float16),
+                "model.layers.0.mlp.down_proj.weight": torch.randn(32, 64, dtype=torch.float16),
+            },
+            os.path.join(gauge_in, "model.safetensors"),
+        )
+        subprocess.run(
+            ["vcore-pack", "--input", gauge_in, "--output", gauge_out, "--gauge-bridge", "--max-rel-error", "0.45"],
+            check=True,
+        )
+        assert os.path.isfile(os.path.join(gauge_out, "model.safetensors"))
+        
         
 
     
