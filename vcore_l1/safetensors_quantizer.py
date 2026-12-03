@@ -777,7 +777,7 @@ def repack_sharded_model(
             "spherical_e8_layers",
             "cross_layer_compensated",
             "optimus_filtered_layers",
-            "gauge_aligned_pairs"
+            "gauge_aligned_pairs",
             "rolled_back_fp16_layers",
             "orig_size_mb",
             "packed_size_mb",
