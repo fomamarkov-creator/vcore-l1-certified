@@ -1,10 +1,12 @@
-cff-version: 1.1.0
+cff-version: 1.2.0
 message: "If you use this software, please cite it as below."
-authors:
-  - family-names: Markov
-    given-names: Efim
-    orcid: https://orcid.org
+type: software
 title: "vcore-l1-certified: Lean 4 Formally Verified L1-Median & Lattice Quantization Engine"
-version: v6.0.3
-date-released: 2026-12-03
-
+authors:
+  - family-names: "Markov"
+    given-names: "Efim"
+    orcid: "https://orcid.org"
+version: "6.0.4"
+date-released: "2026-12-03"
+license: AGPL-3.0-or-later
+repository-code: "https://github.com/fomamarkov-creator/vcore-l1-certified"
