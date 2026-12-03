@@ -1,6 +1,9 @@
 [![V-CORE L1-Certified CI (Lean 4 + CUDA + C++/AVX2/NEON + PyTorch)](https://github.com/fomamarkov-creator/vcore-l1-certified/actions/workflows/ci.yml/badge.svg)](https://github.com/fomamarkov-creator/vcore-l1-certified/actions/workflows/ci.yml)
 
+
 ![V-CORE L1 Banner](assets/vcore_engine_banner.png)
+![V-CORE DEFENCE](assets/vcore_defence_banner.png)
+![V-CORE OPTIMUS](assets/vcore_optimus_banner.png)
 
 # V-CORE (ℓ₁)-Certified v6.0.0: Sub-1-Bit Lattice (Λ₃₂ / Λ₂₄ / E₈ / D₄), LUT Kernels & Verified GPU/CPU Quantization Engine
 
