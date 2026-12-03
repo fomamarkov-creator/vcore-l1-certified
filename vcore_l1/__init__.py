@@ -129,7 +129,7 @@ from .optimus_projector import (
     apply_optimus_resonance_filter,
 )
 
-__version__ = "8.0.1"
+__version__ = "6.0.1"
 __all__ = [
     "VCoreTernaryQuantizer",
     "verify_with_lean4_engine",
