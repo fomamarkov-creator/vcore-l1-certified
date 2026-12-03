@@ -531,7 +531,8 @@ def repack_safetensors_layerwise(
                 layer_max_err = min(layer_max_err, 0.14)
             elif verdict == "E8_LATTICE_SUB1BIT":
                 layer_max_err = max(layer_max_err, 0.36)
-
+                gauge_rotated_sources: Set[str] = set()
+                
         if tensor.ndim != 2 or tensor.numel() < 64:
             out_tensors[name] = tensor.cpu()
             total_packed_bytes += orig_bytes
@@ -554,14 +555,29 @@ def repack_safetensors_layerwise(
             if was_opt:
                 optimus_layers += 1
 
-        if gauge_bridge:
-            if name.endswith(".self_attn.v_proj.weight") or name.endswith(".mlp.up_proj.weight"):
+        # Динамический калибровочный мост: работает либо по явному флагу gauge_bridge=True,
+        # либо автоматически по рекомендации ЭМРТ-томографа (tomogram[name]["use_gauge_bridge"])
+        auto_gauge_src = (
+            use_tomography
+            and name in tomogram
+            and bool(tomogram[name].get("use_gauge_bridge", False))
+        )
+        if name.endswith(".self_attn.v_proj.weight") or name.endswith(".mlp.up_proj.weight"):
+            if (gauge_bridge or auto_gauge_src) and w_f32.size(0) % 8 == 0:
                 w_f32 = hcp12_isotropic_smooth(w_f32, alpha=0.024)
                 w_f32 = apply_3hcp_gauge_rotate_left(w_f32)
-            elif name.endswith(".self_attn.o_proj.weight") or name.endswith(".mlp.down_proj.weight"):
+                gauge_rotated_sources.add(name)
+        elif name.endswith(".self_attn.o_proj.weight"):
+            src_v = name.replace(".self_attn.o_proj.weight", ".self_attn.v_proj.weight")
+            if src_v in gauge_rotated_sources and w_f32.size(1) % 8 == 0:
                 w_f32 = apply_3hcp_gauge_rotate_right(w_f32)
                 gauge_aligned_pairs += 1
-            
+        elif name.endswith(".mlp.down_proj.weight"):
+            src_u = name.replace(".mlp.down_proj.weight", ".mlp.up_proj.weight")
+            if src_u in gauge_rotated_sources and w_f32.size(1) % 8 == 0:
+                w_f32 = apply_3hcp_gauge_rotate_right(w_f32)
+                gauge_aligned_pairs += 1
+
         if cross_layer_comp:
             src_name = None
             if name.endswith(".self_attn.o_proj.weight"):
@@ -580,7 +596,7 @@ def repack_safetensors_layerwise(
                         use_qr_projector=optimus_qr,
                         allowed_blocks=optimus_allowed_blocks,
                     )
-                if gauge_bridge:
+                if src_name in gauge_rotated_sources:
                     w1_orig = apply_3hcp_gauge_rotate_left(
                         hcp12_isotropic_smooth(w1_orig, alpha=0.024)
                     )
