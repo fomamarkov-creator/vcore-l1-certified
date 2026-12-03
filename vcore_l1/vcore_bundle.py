@@ -1,10 +1,11 @@
 # Copyright (C) 2026 Efim Sergeevich Markov (ef.87@mail.ru)
 # Licensed under the GNU Affero General Public License v3.0 (AGPL-3.0).
 
-import mmap
+
 import glob
 import hashlib
 import json
+import mmap
 import os
 import struct
 import tempfile
