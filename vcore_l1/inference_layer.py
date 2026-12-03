@@ -453,11 +453,11 @@ class VCoreLinear(nn.Module):
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         orig_shape = x.shape
         x_2d = x.reshape(-1, self.in_features)
+        if self.vcore_perm is not None:
+            x_2d = x_2d[:, self.vcore_perm]
         if self.has_hadamard and (self.in_features % 8 == 0):
             orig_dt = x_2d.dtype
             x_2d = (fwht_8(x_2d.to(torch.float32).view(-1, 8)) * 0.3535533905932738).view_as(x_2d).to(orig_dt)
-        if self.vcore_perm is not None:
-            x_2d = x_2d[:, self.vcore_perm]
 
 
         if (
