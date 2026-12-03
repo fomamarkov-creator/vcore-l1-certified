@@ -653,13 +653,8 @@ def load_vcore_causal_lm(
     integer_only: bool = False,
     trust_remote_code: bool = False,
 ):
+    import json
     from transformers import AutoConfig, AutoModelForCausalLM
-
-    temp_dir = None
-    if os.path.isfile(model_dir) and str(model_dir).endswith(".vcore"):
-        from .vcore_bundle import unpack_vcore_bundle_to_temp
-        temp_dir, *_ = unpack_vcore_bundle_to_temp(model_dir)
-        model_dir = temp_dir.name
 
     try:
         from accelerate import init_empty_weights
@@ -667,17 +662,27 @@ def load_vcore_causal_lm(
     except ImportError:
         ctx = nullcontext()
 
-    config = AutoConfig.from_pretrained(model_dir, trust_remote_code=trust_remote_code)
+    vcore_cert = None
+    if os.path.isfile(model_dir) and str(model_dir).endswith(".vcore"):
+        from .vcore_bundle import load_vcore_bundle_zero_copy
+
+        merged_sd, text_files, vcore_cert = load_vcore_bundle_zero_copy(model_dir)
+        if "config.json" not in text_files:
+            raise FileNotFoundError(f"В бандле {model_dir} отсутствует config.json")
+        cfg_dict = json.loads(text_files["config.json"])
+        model_type = cfg_dict.pop("model_type", "qwen2")
+        config = AutoConfig.for_model(model_type, **cfg_dict)
+    else:
+        config = AutoConfig.from_pretrained(model_dir, trust_remote_code=trust_remote_code)
+        shard_files = sorted(glob.glob(os.path.join(model_dir, "*.safetensors")))
+        if not shard_files:
+            raise FileNotFoundError(f"В папке {model_dir} не найдены .safetensors файлы")
+        merged_sd: Dict[str, torch.Tensor] = {}
+        for sf in shard_files:
+            merged_sd.update(load_file(sf))
+
     with ctx:
         model = AutoModelForCausalLM.from_config(config, dtype=dtype, trust_remote_code=trust_remote_code)
-
-    shard_files = sorted(glob.glob(os.path.join(model_dir, "*.safetensors")))
-    if not shard_files:
-        raise FileNotFoundError(f"В папке {model_dir} не найдены .safetensors файлы")
-
-    merged_sd: Dict[str, torch.Tensor] = {}
-    for sf in shard_files:
-        merged_sd.update(load_file(sf))
 
     model = inject_vcore_layers(model, merged_sd, integer_only=integer_only)
     if any(p.is_meta for p in model.parameters()):
@@ -691,9 +696,10 @@ def load_vcore_causal_lm(
         model = model.to(device=device)
 
     model = model.to(dtype=dtype).eval()
-    if temp_dir is not None:
-        model._vcore_temp_dir = temp_dir
+    if vcore_cert is not None:
+        model.vcore_certificate = vcore_cert
     return model
+
 
 
 class VCoreModelForCausalLM:
