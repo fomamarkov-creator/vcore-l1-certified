@@ -324,9 +324,6 @@ class VCoreSphericalLinear(nn.Module):
         super().__init__()
         self.in_features = in_features
         self.out_features = out_features
-        self.group_size = group_size
-        self.bits = bits
-        self.has_hadamard = has_hadamard
         num_blocks = (out_features * in_features + 7) // 8
         self.register_buffer("vcore_sph_idx", torch.zeros(num_blocks, dtype=torch.uint8))
         self.register_buffer("vcore_sph_rad", torch.zeros(num_blocks, dtype=torch.float16))
@@ -397,12 +394,14 @@ class VCoreLinear(nn.Module):
         bits: int = 2,
         bias: bool = False,
         has_perm: bool = False,
+        has_hadamard: bool = False,
     ):
         super().__init__()
         self.in_features = in_features
         self.out_features = out_features
         self.group_size = group_size
         self.bits = bits
+        self.has_hadamard = has_hadamard
 
         num_elems = out_features * in_features
         packed_len = (num_elems + 3) // 4 if bits == 2 else (num_elems + 1) // 2
