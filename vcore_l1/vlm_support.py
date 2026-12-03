@@ -5,7 +5,7 @@ import glob
 import json
 import os
 import shutil
-from typing import Dict, Optional
+from typing import Any, Dict, Optional
 import torch
 from safetensors.torch import load_file, save_file
 from .inference_layer import inject_vcore_layers
@@ -24,13 +24,12 @@ def repack_vlm_model(
     use_tomography: bool = True,
     gauge_bridge: bool = True,
     target_bpw: Optional[float] = None,
-) -> Dict[str, float]:
-
+) -> Dict[str, Any]:
     """
     Специализированный упаковщик для Vision-Language моделей (Qwen2.5-VL / Qwen3-VL / LLaVA / IBM Granite Docling):
     - Визуальный энкодер (`visual.*`, `vision_tower.*`, `vision_model.*`) сжимается гиперболическими сферическими кодами E₈ (~1.0 b/w)
       для сохранения геометрической точности патчей изображений;
-    - Языковая модель сжимается каскадом 1.58-bit / INT4 с межслойной компенсацией кривизны.
+    - Языковая модель сжимается каскадом 1.58-bit / INT4 с фильтром Optimus v6, калибровочным поворотом H₈ и межслойной компенсацией.
     """
     os.makedirs(output_dir, exist_ok=True)
     shard_files = sorted(glob.glob(os.path.join(input_dir, "*.safetensors")))
@@ -39,11 +38,13 @@ def repack_vlm_model(
 
     work_device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     vision_e8_layers = 0
-    total_stats = {
+    total_stats: Dict[str, Any] = {
         "vision_spherical_e8_layers": 0,
         "quantized_158bit_layers": 0,
         "quantized_int4_layers": 0,
         "cross_layer_compensated": 0,
+        "optimus_filtered_layers": 0,
+        "gauge_aligned_pairs": 0,
         "orig_size_mb": 0.0,
         "packed_size_mb": 0.0,
     }
@@ -59,7 +60,13 @@ def repack_vlm_model(
         vision_packed: Dict[str, torch.Tensor] = {}
 
         for k, t in sd.items():
-            if ("visual." in k or "vision_tower." in k or "vision_model." in k) and t.is_floating_point() and t.ndim == 2 and t.numel() >= 64 and spherical_vision:
+            if (
+                ("visual." in k or "vision_tower." in k or "vision_model." in k)
+                and t.is_floating_point()
+                and t.ndim == 2
+                and t.numel() >= 64
+                and spherical_vision
+            ):
                 w_f32 = t.to(device=work_device, dtype=torch.float32)
                 sp_idx, sp_rad, orig_shape, _ = pack_spherical_code(
                     w_f32, lattice="e8", hyperbolic_poincare=True
@@ -87,7 +94,6 @@ def repack_vlm_model(
             gauge_bridge=gauge_bridge,
             target_bpw=target_bpw,
         )
-
         merged_out = load_file(tmp_llm_out)
         merged_out.update(vision_packed)
         save_file(merged_out, out_shard)
@@ -100,6 +106,8 @@ def repack_vlm_model(
         total_stats["quantized_158bit_layers"] += st["quantized_158bit_layers"]
         total_stats["quantized_int4_layers"] += st["quantized_int4_layers"]
         total_stats["cross_layer_compensated"] += st["cross_layer_compensated"]
+        total_stats["optimus_filtered_layers"] += st.get("optimus_filtered_layers", 0)
+        total_stats["gauge_aligned_pairs"] += st.get("gauge_aligned_pairs", 0)
 
         os.remove(tmp_llm_in)
         os.remove(tmp_llm_out)
@@ -114,7 +122,7 @@ def repack_vlm_model(
             with open(src_item, "r", encoding="utf-8") as f:
                 idx_data = json.load(f)
             idx_data["weight_map"] = new_weight_map
-            idx_data.setdefault("metadata", {})["vcore_vlm"] = "v5-spherical-vision"
+            idx_data.setdefault("metadata", {})["vcore_vlm"] = "v6-spherical-vision-optimus"
             with open(dst_item, "w", encoding="utf-8") as f:
                 json.dump(idx_data, f, indent=2)
         elif not item.endswith(".safetensors") and os.path.isfile(src_item):
