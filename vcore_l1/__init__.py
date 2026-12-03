@@ -14,7 +14,9 @@ from .vcore_bundle import (
     export_vcore_bundle,
     read_vcore_bundle_manifest,
     unpack_vcore_bundle_to_temp,
+    load_vcore_bundle_zero_copy,
 )
+
 from .vlm_support import repack_vlm_model, VCoreModelForVision2Seq
 from .qat_trainer import (
     VCoreQATLinear,
@@ -147,6 +149,7 @@ __all__ = [
     "export_vcore_bundle",
     "read_vcore_bundle_manifest",
     "unpack_vcore_bundle_to_temp",
+    "load_vcore_bundle_zero_copy",
     "repack_vlm_model",
     "VCoreModelForVision2Seq",
     "VCoreQATLinear",
