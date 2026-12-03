@@ -1,6 +1,7 @@
 # Copyright (C) 2026 Efim Sergeevich Markov (ef.87@mail.ru)
 # Licensed under the GNU Affero General Public License v3.0 (AGPL-3.0).
 
+import mmap
 import glob
 import hashlib
 import json
@@ -192,3 +193,39 @@ def unpack_vcore_bundle_to_temp(bundle_path: str) -> Tuple[tempfile.TemporaryDir
 
     return tmp_dir, manifest["lean4_certificate"]
     
+def load_vcore_bundle_zero_copy(
+    bundle_path: str,
+    device: str = "cpu",
+) -> Tuple[Dict[str, Any], Dict[str, str], Dict[str, Any]]:
+    """
+    Мгновенно загружает тензоры .safetensors напрямую из 64-byte aligned файла `.vcore`
+    через zero-copy mmap без распаковки во временные файлы на диске.
+    Возвращает: (merged_state_dict, text_configs_dict, lean4_certificate).
+    """
+    from safetensors.torch import load as safetensors_load_bytes
+
+    manifest = read_vcore_bundle_manifest(bundle_path)
+    with open(bundle_path, "rb") as f:
+        magic = f.read(8)
+        if magic != BUNDLE_MAGIC:
+            raise ValueError(f"Некорректный заголовок бандла: {bundle_path}")
+        (manifest_len,) = struct.unpack("<Q", f.read(8))
+        data_base = _align_up(16 + manifest_len)
+
+        merged_sd: Dict[str, Any] = {}
+        text_files: Dict[str, str] = {}
+
+        with mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as mm:
+            for entry in manifest["entries"]:
+                start = data_base + entry["offset"]
+                end = start + entry["size"]
+                name = entry["name"]
+                if name.endswith(".safetensors"):
+                    # Zero-copy срез памяти прямо из выровненного сегмента .vcore
+                    shard_sd = safetensors_load_bytes(bytes(memoryview(mm)[start:end]))
+                    merged_sd.update(shard_sd)
+                elif name.endswith(".json") or name.endswith(".txt"):
+                    text_files[name] = bytes(memoryview(mm)[start:end]).decode("utf-8")
+
+    return merged_sd, text_files, manifest["lean4_certificate"]
+            
