@@ -624,7 +624,11 @@ def inject_vcore_layers(
                 pad = ((tot + g_size - 1) // g_size) * g_size
                 grid = unpack_uint8_to_ternary(packed, (pad,)) if bits == 2 else unpack_uint8_to_int4(packed, (pad,))
                 w_restored = (grid.reshape(-1, g_size) * scales.unsqueeze(1)).reshape(-1)[:tot].reshape(num_emb, emb_dim)
+                perm = state_dict.get(f"{w_key}.vcore_perm", None)
+                if perm is not None:
+                    w_restored = w_restored.index_select(1, torch.argsort(perm))
                 module.weight = nn.Parameter(w_restored.to(module.weight.dtype), requires_grad=False)
+
 
         
         # 3. В режиме integer_only подменяем RMSNorm на целочисленный VCoreIntegerRMSNorm
