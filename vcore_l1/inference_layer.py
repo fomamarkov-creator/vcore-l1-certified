@@ -17,7 +17,7 @@ from .safetensors_quantizer import (
     pack_int4_to_uint8,
     unpack_uint8_to_int4,
 )
-from .super_quantizer import MARKOV_LAMBDA_LIMIT, MARKOV_LE0_GAP, hcp12_isotropic_smooth
+from .super_quantizer import MARKOV_LAMBDA_LIMIT, MARKOV_LE0_GAP, fwht_8, hcp12_isotropic_smooth
 from .v5_engine import (
     integer_only_rmsnorm,
     pack_spherical_code,
@@ -258,6 +258,32 @@ class VCoreDynamicCache:
         query_length = cache_position if isinstance(cache_position, int) else int(cache_position.shape)
         kv_length = self.get_seq_length(layer_idx) + query_length
         return kv_length, 0
+
+    @torch.no_grad()
+    def chunked_kv_attention_scores(
+        self,
+        query_states: torch.Tensor,
+        layer_idx: int,
+        scale: float,
+        chunk_tokens: int = 512,
+    ) -> torch.Tensor:
+        """
+        Вычисляет матрицу внимания `Q @ K^T * scale` по сжатому KV-кэшу порциями по `chunk_tokens`,
+        исключая пиковую аллокацию всего разжатого кэша в VRAM на длинном контексте.
+        """
+        if len(self.key_cache) <= layer_idx:
+            return torch.empty(0, device=query_states.device, dtype=query_states.dtype)
+        k_full = self.kv_q.decompress_kv(*self.key_cache[layer_idx]).to(query_states.dtype)
+        seq_len = k_full.size(-2)
+        if seq_len <= chunk_tokens:
+            return torch.matmul(query_states, k_full.transpose(-1, -2)) * scale
+        parts = []
+        for s in range(0, seq_len, chunk_tokens):
+            e = min(s + chunk_tokens, seq_len)
+            parts.append(torch.matmul(query_states, k_full[..., s:e, :].transpose(-1, -2)) * scale)
+        return torch.cat(parts, dim=-1)
+
+        
 class VCoreSphericalEmbedding(nn.Module):
     """
     Сжатый слой nn.Embedding на гиперболических сферических кодах E₈:
@@ -298,6 +324,9 @@ class VCoreSphericalLinear(nn.Module):
         super().__init__()
         self.in_features = in_features
         self.out_features = out_features
+        self.group_size = group_size
+        self.bits = bits
+        self.has_hadamard = has_hadamard
         num_blocks = (out_features * in_features + 7) // 8
         self.register_buffer("vcore_sph_idx", torch.zeros(num_blocks, dtype=torch.uint8))
         self.register_buffer("vcore_sph_rad", torch.zeros(num_blocks, dtype=torch.float16))
@@ -401,6 +430,7 @@ class VCoreLinear(nn.Module):
         bits: int = 2,
         bias: Optional[torch.Tensor] = None,
         perm: Optional[torch.Tensor] = None,
+        has_hadamard: bool = False,
     ) -> "VCoreLinear":
         out_features, in_features = shape
         layer = cls(
@@ -410,7 +440,9 @@ class VCoreLinear(nn.Module):
             bits=bits,
             bias=(bias is not None),
             has_perm=(perm is not None),
+            has_hadamard=has_hadamard,
         )
+
         layer.vcore_packed.copy_(packed)
         layer.vcore_scales.copy_(scales.to(torch.float16))
         if perm is not None:
@@ -422,9 +454,12 @@ class VCoreLinear(nn.Module):
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         orig_shape = x.shape
         x_2d = x.reshape(-1, self.in_features)
+        if self.has_hadamard and (self.in_features % 8 == 0):
+            orig_dt = x_2d.dtype
+            x_2d = (fwht_8(x_2d.to(torch.float32).view(-1, 8)) * 0.3535533905932738).view_as(x_2d).to(orig_dt)
         if self.vcore_perm is not None:
             x_2d = x_2d[:, self.vcore_perm]
-        batch_tokens = x_2d.size(0)
+
 
         if (
             self.bits == 2
@@ -477,7 +512,7 @@ class VCoreLinear(nn.Module):
             if self.bias is not None:
                 out = out + self.bias.to(x.dtype)
             return out.reshape(*orig_shape[:-1], self.out_features)
-        if self.bits == 4 and getattr(self, "_cached_w_int4", None) is not None:
+            if self.bits == 4 and (not self.has_hadamard) and getattr(self, "_cached_w_int4", None) is not None:
             return F.linear(
                 x,
                 self._cached_w_int4,
@@ -498,7 +533,7 @@ class VCoreLinear(nn.Module):
             .reshape(self.out_features, self.in_features)
             .to(x.dtype)
         )
-        if self.bits == 4 and x.is_cuda and torch.cuda.mem_get_info(x.device)[0] > 2 * (1024 ** 3):
+        if self.bits == 4 and (not self.has_hadamard) and x.is_cuda and torch.cuda.mem_get_info(x.device)[0] > 2 * (1024 ** 3):
             w_cache = w_restored
             if self.vcore_perm is not None:
                 w_cache = w_cache[:, torch.argsort(self.vcore_perm.to(x.device))]
@@ -530,6 +565,7 @@ def inject_vcore_layers(
                 bits = int(state_dict[f"{w_key}.vcore_bits"].item()) if f"{w_key}.vcore_bits" in state_dict else 2
                 perm = state_dict.get(f"{w_key}.vcore_perm", None)
                 bias_tensor = state_dict.get(f"{full_name}.bias", None)
+                has_hadamard = bool(f"{w_key}.vcore_hadamard" in state_dict)
 
                 vcore_layer = VCoreLinear.from_packed_tensors(
                     packed=packed,
@@ -539,6 +575,7 @@ def inject_vcore_layers(
                     bits=bits,
                     bias=bias_tensor,
                     perm=perm,
+                    has_hadamard=has_hadamard,
                 )
                 parts = full_name.split(".")
                 parent = model
