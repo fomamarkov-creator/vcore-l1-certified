@@ -20,7 +20,12 @@ def repack_vlm_model(
     max_rel_error: float = 0.35,
     spherical_vision: bool = True,
     spherical_emb: bool = True,
+    optimus_filter: bool = True,
+    use_tomography: bool = True,
+    gauge_bridge: bool = True,
+    target_bpw: Optional[float] = None,
 ) -> Dict[str, float]:
+
     """
     Специализированный упаковщик для Vision-Language моделей (Qwen2.5-VL / Qwen3-VL / LLaVA / IBM Granite Docling):
     - Визуальный энкодер (`visual.*`, `vision_tower.*`, `vision_model.*`) сжимается гиперболическими сферическими кодами E₈ (~1.0 b/w)
@@ -77,7 +82,12 @@ def repack_vlm_model(
             max_rel_error=max_rel_error,
             cross_layer_comp=True,
             spherical_emb=spherical_emb,
+            optimus_filter=optimus_filter,
+            use_tomography=use_tomography,
+            gauge_bridge=gauge_bridge,
+            target_bpw=target_bpw,
         )
+
         merged_out = load_file(tmp_llm_out)
         merged_out.update(vision_packed)
         save_file(merged_out, out_shard)
@@ -134,5 +144,5 @@ class VCoreModelForVision2Seq:
             merged_sd.update(load_file(sf))
 
         model = inject_vcore_layers(model, merged_sd, integer_only=integer_only)
-        return model.to(device=device, dtype=dtype).eval()
+        return model.to(device=device).eval()
                 
