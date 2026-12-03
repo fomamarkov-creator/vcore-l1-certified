@@ -334,15 +334,24 @@ def main():
         assert float(torch.abs(qat_test.weight[0, 1]).item()) < 40.0
 
         from vcore_l1 import train_vcore_step
-        opt_qat = torch.optim.SGD(qat_test.parameters(), lr=1e-3)
+        class _TinyQATLM(nn.Module):
+            def __init__(self, layer):
+                super().__init__()
+                self.layer = layer
+            def forward(self, input_ids, labels=None):
+                return self.layer(input_ids)
+
+        tiny_qat_lm = _TinyQATLM(qat_test)
+        opt_qat = torch.optim.SGD(tiny_qat_lm.parameters(), lr=1e-3)
         loss_val = train_vcore_step(
-            qat_test,
+            tiny_qat_lm,
             opt_qat,
             torch.randn(2, 16),
             torch.randint(0, 8, (2,)),
             balaban_clip=True,
         )
         assert loss_val >= 0.0
+
 
         # Проверка резонансного сканера и многоканального ЭМРТ-томографа весов
         analyzer = MarkovMatrixAnalyzer()
