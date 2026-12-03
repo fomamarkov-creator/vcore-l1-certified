@@ -612,11 +612,17 @@ def repack_safetensors_layerwise(
             if src_v in gauge_rotated_sources and w_f32.size(1) % 8 == 0:
                 w_f32 = apply_3hcp_gauge_rotate_right(w_f32)
                 gauge_aligned_pairs += 1
-        elif name.endswith(".mlp.down_proj.weight"):
-            src_u = name.replace(".mlp.down_proj.weight", ".mlp.up_proj.weight")
-            if src_u in gauge_rotated_sources and w_f32.size(1) % 8 == 0:
-                w_f32 = apply_3hcp_gauge_rotate_right(w_f32)
-                gauge_aligned_pairs += 1
+        if name.endswith(".self_attn.v_proj.weight"):
+            o_name = name.replace(".self_attn.v_proj.weight", ".self_attn.o_proj.weight")
+            if (gauge_bridge or auto_gauge_src) and o_name in state_dict and w_f32.size(0) == state_dict[o_name].size(1) and w_f32.size(0) % 8 == 0:
+                w_f32 = hcp12_isotropic_smooth(w_f32, alpha=0.024)
+                w_f32 = apply_3hcp_gauge_rotate_left(w_f32)
+                gauge_rotated_sources.add(name)
+        elif name.endswith(".mlp.up_proj.weight"):
+            if (gauge_bridge or auto_gauge_src) and w_f32.size(0) % 8 == 0:
+                w_f32 = hcp12_isotropic_smooth(w_f32, alpha=0.024)
+                w_f32 = apply_3hcp_gauge_rotate_left(w_f32)
+                gauge_rotated_sources.add(name)
 
         use_online_hadamard_here = False
         if (
@@ -689,9 +695,9 @@ def repack_safetensors_layerwise(
         out_tensors[f"{name}.vcore_bits"] = torch.tensor([used_bits], dtype=torch.int64)
 
         packed_b = packed.numel() + scales.numel() * 2 + 32
-        if use_online_hadamard_here:
-            out_tensors[f"{name}.vcore_hadamard"] = torch.tensor([1], dtype=torch.uint8)
-            packed_b += 1
+        if perm is not None:
+            out_tensors[f"{name}.vcore_perm"] = perm.cpu()
+            packed_b += perm.numel() * 8
 
         total_packed_bytes += packed_b
         if used_bits == 2:
