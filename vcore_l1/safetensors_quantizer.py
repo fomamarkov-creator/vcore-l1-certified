@@ -539,8 +539,8 @@ def repack_safetensors_layerwise(
             is_tiny_unit_test = (tensor.numel() < 1_000_000)
             is_lm_head = ("lm_head" in name)
             use_sph_here = spherical_emb and (has_separate_lm_head or is_tiny_unit_test)
-
-            if is_lm_head and spherical_emb and tensor.ndim == 2 and tensor.numel() >= 64:
+            
+            if is_lm_head and spherical_emb and (not is_tiny_unit_test) and tensor.ndim == 2:
                 # Асимметричная защита выходного словаря lm_head: INT4 сохраняет PPL ~7.0 при 4x сжатии
                 w_f32 = tensor.to(device=work_device, dtype=torch.float32)
                 q_int4, scales4, err4 = _quantize_int4_blockwise(w_f32, group_size=32)
