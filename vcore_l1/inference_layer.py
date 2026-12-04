@@ -34,7 +34,7 @@ def _load_cuda_lib() -> Optional[ctypes.CDLL]:
         if os.path.isfile(path):
             try:
                 lib = ctypes.CDLL(path)
-                lib.run_vcore_fused_gemm.argtypes = [
+                gemm_args = [
                     ctypes.c_void_p,
                     ctypes.c_void_p,
                     ctypes.c_void_p,
@@ -44,10 +44,14 @@ def _load_cuda_lib() -> Optional[ctypes.CDLL]:
                     ctypes.c_int,
                     ctypes.c_int,
                 ]
+                lib.run_vcore_fused_gemm.argtypes = gemm_args
+                if hasattr(lib, "run_vcore_fused_int4_gemm"):
+                    lib.run_vcore_fused_int4_gemm.argtypes = gemm_args
                 return lib
             except OSError:
                 pass
     return None
+
 
 
 def _load_cpu_lib() -> Optional[ctypes.CDLL]:
@@ -59,7 +63,7 @@ def _load_cpu_lib() -> Optional[ctypes.CDLL]:
         if os.path.isfile(path):
             try:
                 lib = ctypes.CDLL(path)
-                lib.vcore_cpu_fused_gemm.argtypes = [
+                gemm_args = [
                     ctypes.c_void_p,
                     ctypes.c_void_p,
                     ctypes.c_void_p,
@@ -69,10 +73,14 @@ def _load_cpu_lib() -> Optional[ctypes.CDLL]:
                     ctypes.c_int,
                     ctypes.c_int,
                 ]
+                lib.vcore_cpu_fused_gemm.argtypes = gemm_args
+                if hasattr(lib, "vcore_cpu_fused_gemm_int4"):
+                    lib.vcore_cpu_fused_gemm_int4.argtypes = gemm_args
                 return lib
             except OSError:
                 pass
     return None
+
 
 
 _CUDA_LIB = _load_cuda_lib()
@@ -484,7 +492,7 @@ class VCoreLinear(nn.Module):
             scales_f32 = self.vcore_scales.contiguous().to(torch.float32)
             y_f32 = torch.empty((batch_tokens, self.out_features), dtype=torch.float32, device=x.device)
 
-            _CUDA_LIB.run_vcore_fused_gemm(
+            _CPU_LIB.vcore_cpu_fused_gemm(
                 ctypes.c_void_p(self.vcore_packed.data_ptr()),
                 ctypes.c_void_p(scales_f32.data_ptr()),
                 ctypes.c_void_p(x_f32.data_ptr()),
@@ -500,17 +508,18 @@ class VCoreLinear(nn.Module):
             return out.reshape(*orig_shape[:-1], self.out_features)
 
         if (
-            self.bits == 2
-            and _CPU_LIB is not None
-            and (not x_2d.is_cuda)
+            self.bits == 4
+            and _CUDA_LIB is not None
+            and hasattr(_CUDA_LIB, "run_vcore_fused_int4_gemm")
+            and x_2d.is_cuda
             and (self.in_features % self.group_size == 0)
-            and (self.in_features % 4 == 0)
+            and (self.in_features % 8 == 0)
         ):
             x_f32 = x_2d.contiguous().to(torch.float32)
             scales_f32 = self.vcore_scales.contiguous().to(torch.float32)
             y_f32 = torch.empty((batch_tokens, self.out_features), dtype=torch.float32, device=x.device)
 
-            _CPU_LIB.vcore_cpu_fused_gemm(
+            _CUDA_LIB.run_vcore_fused_int4_gemm(
                 ctypes.c_void_p(self.vcore_packed.data_ptr()),
                 ctypes.c_void_p(scales_f32.data_ptr()),
                 ctypes.c_void_p(x_f32.data_ptr()),
@@ -524,6 +533,53 @@ class VCoreLinear(nn.Module):
             if self.bias is not None:
                 out = out + self.bias.to(x.dtype)
             return out.reshape(*orig_shape[:-1], self.out_features)
+
+        if (
+            self.bits == 4
+            and _CPU_LIB is not None
+            and hasattr(_CPU_LIB, "vcore_cpu_fused_gemm_int4")
+            and (not x_2d.is_cuda)
+            and (self.in_features % self.group_size == 0)
+            and (self.in_features % 8 == 0)
+        ):
+            x_f32 = x_2d.contiguous().to(torch.float32)
+            scales_f32 = self.vcore_scales.contiguous().to(torch.float32)
+            y_f32 = torch.empty((batch_tokens, self.out_features), dtype=torch.float32, device=x.device)
+
+            _CPU_LIB.vcore_cpu_fused_gemm_int4(
+                ctypes.c_void_p(self.vcore_packed.data_ptr()),
+                ctypes.c_void_p(scales_f32.data_ptr()),
+                ctypes.c_void_p(x_f32.data_ptr()),
+                ctypes.c_void_p(y_f32.data_ptr()),
+                batch_tokens,
+                self.out_features,
+                self.in_features,
+                self.group_size,
+            )
+            out = y_f32.to(x.dtype)
+            if self.bias is not None:
+                out = out + self.bias.to(x.dtype)
+            return out.reshape(*orig_shape[:-1], self.out_features)
+
+        num_elems = self.out_features * self.in_features
+        padded_elems = ((num_elems + self.group_size - 1) // self.group_size) * self.group_size
+        if self.bits == 2:
+            grid = unpack_uint8_to_ternary(self.vcore_packed, (padded_elems,)).to(x.device)
+        else:
+            grid = unpack_uint8_to_int4(self.vcore_packed, (padded_elems,)).to(x.device)
+
+        scales = self.vcore_scales.to(torch.float32)
+        w_restored = (
+            (grid.reshape(-1, self.group_size) * scales.unsqueeze(1))
+            .reshape(-1)[:num_elems]
+            .reshape(self.out_features, self.in_features)
+            .to(x.dtype)
+        )
+        del grid, scales
+
+        bias_cast = self.bias.to(x.dtype) if self.bias is not None else None
+        out = F.linear(x_2d, w_restored, bias_cast)
+        return out.reshape(*orig_shape[:-1], self.out_features)
         if self.bits == 4 and (not self.has_hadamard) and getattr(self, "_cached_w_int4", None) is not None:
             return F.linear(
                 x,
