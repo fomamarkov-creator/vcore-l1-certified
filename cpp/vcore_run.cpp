@@ -3,7 +3,7 @@
  * Licensed under the GNU Affero General Public License v3.0 (AGPL-3.0).
  *
  * vcore-run: Standalone Zero-Dependency C++17 / AVX2 Inference Engine
- * Supports standard AVX2 mode and bit-exact --integer-only Q14 mode (Lean 4 v5.0).
+ * Supports standard AVX2 mode, H8 Gauge Rotation, E8 Spherical LUT & --integer-only Q14 mode.
  */
 
 #include <stdint.h>
@@ -25,6 +25,10 @@
 #include <sstream>
 #include <string>
 #include <vector>
+
+#if defined(_OPENMP)
+#include <omp.h>
+#endif
 
 #include "vcore_tokenizer.hpp"
 #include "vcore_bundle_mmap.hpp"
@@ -53,7 +57,6 @@ static inline float q14_to_float(int64_t q) {
     return (float)q / (float)Q_ONE;
 }
 
-// Теорема 4.3 Lean 4: fixedPointExpZ(xFixed, k=4, F=14) >= 0 без float expf()
 static inline int64_t fixed_point_exp_q14(int64_t x_fixed, int k_squarings = 4) {
     int64_t raw = Q_ONE + (x_fixed >> k_squarings);
     int64_t acc = (raw > 0) ? raw : 0;
@@ -63,7 +66,6 @@ static inline int64_t fixed_point_exp_q14(int64_t x_fixed, int k_squarings = 4) 
     return acc;
 }
 
-// Целочисленный шаг Ньютона fixedPointInvSqrtStepZ(S, y, F=14) без float sqrtf()
 static void rms_norm_integer_q14(float* out, const float* x, const float* w, int size, float eps) {
     int64_t sq_sum = 0;
     for (int i = 0; i < size; ++i) {
@@ -73,7 +75,6 @@ static void rms_norm_integer_q14(float* out, const float* x, const float* w, int
     int64_t eps_q = std::max<int64_t>(1, float_to_q14(eps));
     int64_t s_q = std::max<int64_t>(1, (sq_sum / (int64_t)size) + eps_q);
 
-    // Начальное приближение через старший установленный бит (без sqrtf)
     int msb = 63 - __builtin_clzll((unsigned long long)s_q);
     int shift = (msb - Q_BITS) / 2;
     int64_t y_q = (shift >= 0) ? (Q_ONE >> shift) : (Q_ONE << (-shift));
@@ -198,6 +199,7 @@ public:
         }
         return true;
     }
+
     bool load_from_memory(const uint8_t* ptr, size_t fsize) {
         if (fsize < 8) return false;
         uint64_t header_len = 0;
@@ -363,6 +365,7 @@ static std::vector<float> unpack_spherical_e8_tensor(SafetensorsLoader& st, cons
 
 struct NativeLinear {
     bool is_packed = false;
+    bool has_hadamard = false;
     int in_features = 0;
     int out_features = 0;
     int group_size = 32;
@@ -380,6 +383,7 @@ struct NativeLinear {
 
         if (st.tensors.count(p_key)) {
             is_packed = true;
+            has_hadamard = (st.tensors.count(w_key + ".vcore_hadamard") > 0);
             const auto& tv_p = st.tensors[p_key];
             const auto& tv_s = st.tensors[w_key + ".vcore_scales"];
             const auto& tv_sh = st.tensors[w_key + ".vcore_shape"];
@@ -427,12 +431,32 @@ struct NativeLinear {
             x_in = x_buf.data();
         }
 
+        if (has_hadamard) {
+            if (x_buf.empty()) x_buf.assign(x_in, x_in + in_features);
+            const float inv_s8 = 0.35355339059327376f;
+            for (int b = 0; b + 8 <= in_features; b += 8) {
+                float* v = x_buf.data() + b;
+                float a0 = v[0] + v[1], a1 = v[0] - v[1];
+                float a2 = v[2] + v[3], a3 = v[2] - v[3];
+                float a4 = v[4] + v[5], a5 = v[4] - v[5];
+                float a6 = v[6] + v[7], a7 = v[6] - v[7];
+                float b0 = a0 + a2, b1 = a1 + a3, b2 = a0 - a2, b3 = a1 - a3;
+                float b4 = a4 + a6, b5 = a5 + a7, b6 = a4 - a6, b7 = a5 - a7;
+                v[0] = (b0 + b4) * inv_s8; v[1] = (b1 + b5) * inv_s8;
+                v[2] = (b2 + b6) * inv_s8; v[3] = (b3 + b7) * inv_s8;
+                v[4] = (b0 - b4) * inv_s8; v[5] = (b1 - b5) * inv_s8;
+                v[6] = (b2 - b6) * inv_s8; v[7] = (b3 - b7) * inv_s8;
+            }
+            x_in = x_buf.data();
+        }
+
         if (is_packed && bits == 2 && (in_features % group_size == 0)) {
             vcore_cpu_fused_gemm(packed_ptr, scales_f32.data(), x_in, y, 1, out_features, in_features, group_size);
         } else if (is_packed && bits == 4) {
             int blocks_per_row = in_features / group_size;
             int bytes_per_row = in_features / 2;
             int bytes_per_block = group_size / 2;
+            #pragma omp parallel for schedule(static)
             for (int r = 0; r < out_features; ++r) {
                 const uint8_t* wr = packed_ptr + (size_t)r * bytes_per_row;
                 const float* sr = scales_f32.data() + (size_t)r * blocks_per_row;
@@ -451,6 +475,7 @@ struct NativeLinear {
                 y[r] = tot;
             }
         } else {
+            #pragma omp parallel for schedule(static)
             for (int r = 0; r < out_features; ++r) {
                 const float* wr = weight_f32.data() + (size_t)r * in_features;
                 float tot = 0.0f;
@@ -464,7 +489,6 @@ struct NativeLinear {
         }
     }
 };
-
 static void rms_norm(float* out, const float* x, const float* w, int size, float eps, bool integer_only) {
     if (integer_only) {
         rms_norm_integer_q14(out, x, w, size, eps);
@@ -475,6 +499,7 @@ static void rms_norm(float* out, const float* x, const float* w, int size, float
     ss = 1.0f / sqrtf(ss / (float)size + eps);
     for (int i = 0; i < size; ++i) out[i] = x[i] * ss * w[i];
 }
+
 struct TransformerLayer {
     std::vector<float> input_layernorm;
     std::vector<float> post_attention_layernorm;
@@ -536,8 +561,8 @@ int main(int argc, char** argv) {
     }
 
     if (model_dir.empty()) {
-        std::cout << "V-CORE Native C++17 / AVX2 Standalone Runtime (vcore-run v5.0)\n"
-                  << "Usage: ./build/vcore-run --model <vcore_model_dir> --prompt \"Hello!\" [--tokens 64] [--integer-only]\n";
+        std::cout << "V-CORE Native C++17 / AVX2 Standalone Runtime (vcore-run v6.0)\n"
+                  << "Usage: ./build/vcore-run --model <vcore_model_or_bundle> --prompt \"Hello!\" [--tokens 64] [--integer-only]\n";
         return 0;
     }
 
@@ -565,6 +590,13 @@ int main(int argc, char** argv) {
             cfg.rms_norm_eps = parse_json_float(cfg_json, "rms_norm_eps", cfg.rms_norm_eps);
             cfg.rope_theta = parse_json_float(cfg_json, "rope_theta", cfg.rope_theta);
         }
+        std::string tok_json = bundle_mmap.read_text_entry("tokenizer.json");
+        if (!tok_json.empty()) {
+            has_tok = tokenizer.load_from_json(tok_json);
+            if (has_tok && !prompt_text.empty()) {
+                prompt_ids = tokenizer.encode_chat_prompt(prompt_text);
+            }
+        }
         for (const auto& kv : bundle_mmap.entries) {
             if (kv.first.size() > 12 && kv.first.substr(kv.first.size() - 12) == ".safetensors") {
                 st.load_from_memory(kv.second.ptr, kv.second.size);
@@ -583,8 +615,7 @@ int main(int argc, char** argv) {
             std::cerr << "[ERROR] Не удалось загрузить .safetensors из: " << model_dir << "\n";
             return 1;
         }
-    }
-
+}
     std::vector<float> embed_tokens = st.tensors.count("model.embed_tokens.weight.vcore_sph_idx")
         ? unpack_spherical_e8_tensor(st, "model.embed_tokens.weight")
         : tensor_to_f32(st.tensors["model.embed_tokens.weight"]);
@@ -669,8 +700,7 @@ int main(int argc, char** argv) {
                     score *= scale;
                     att_scores[t] = score;
                     if (score > max_s) max_s = score;
-                }
-
+}
                 float* oh = att_out.data() + h * head_dim;
                 if (integer_only) {
                     int64_t max_q = float_to_q14(max_s);
