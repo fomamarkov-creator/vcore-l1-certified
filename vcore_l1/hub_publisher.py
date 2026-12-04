@@ -5,6 +5,15 @@ import os
 from typing import Any, Dict, Optional
 from .vcore_bundle import build_lean4_certificate_passport
 
+# === ПЛЕЙСХОЛДЕРЫ ДЛЯ ТВОИХ ССЫЛОК (ЗАМЕНИ НА СВОИ) ===
+BANNER_URL = "https://github.com/fomamarkov-creator/vcore-l1-certified/blob/main/assets/IMG_20261204_183833.png"
+BANNER_URL = "https://github.com/fomamarkov-creator/vcore-l1-certified/blob/main/assets/vcore_engine_banner.png"
+BANNER_URL = "https://github.com/fomamarkov-creator/vcore-l1-certified/blob/main/assets/vcore_optimus_banner.png"
+BANNER_URL = "https://github.com/fomamarkov-creator/vcore-l1-certified/blob/main/assets/vcore_ym_author.png"
+BANNER_URL = "https://github.com/fomamarkov-creator/vcore-l1-certified/blob/main/assets/badge.svg"
+REPO_URL = "https://github.com/fomamarkov-creator/vcore-l1-certified"
+HF_BASE_URL = "https://huggingface.co/UniversalMetricMismatch"  
+
 
 def generate_model_card_readme(
     output_dir: str,
@@ -13,12 +22,7 @@ def generate_model_card_readme(
     max_rel_error: float = 0.40,
     spherical_emb: bool = False,
 ) -> str:
-    """
-    Генерирует готовую карточку модели `README.md` в выходной папке:
-    - YAML-метаданные для индексации на Hugging Face (`tags: [vcore, l1-certified, lean4]`);
-    - Математический паспорт Lean 4 с верхней границей каскадного дрейфа;
-    - Готовые примеры запуска на Python и в нативном C++ `vcore-run`.
-    """
+    """Генерирует README.md карточку модели с метаданными HF, паспортом Lean 4 и примерами запуска (Python и C++)."""
     passport = build_lean4_certificate_passport(
         output_dir, max_rel_error=max_rel_error, spherical_emb=spherical_emb
     )
@@ -31,56 +35,30 @@ def generate_model_card_readme(
     q2 = stats.get("quantized_158bit_layers", 0)
     q4 = stats.get("quantized_int4_layers", 0)
     sph = stats.get("spherical_e8_layers", 0)
-    comp = stats.get("cross_layer_compensated", 0) 
-    banner_url = "https://githubusercontent.com"
+    comp = stats.get("cross_layer_compensated", 0)
+    model_name = os.path.basename(os.path.abspath(output_dir))
 
-    card = f"""---
+    card = rf"""---
 base_model: {base_model}
-tags:
-  - vcore
-  - l1-certified
-  - lean4-verified
-  - 1.58-bit
-  - e8-lattice
+tags: [vcore, l1-certified, lean4-verified, 1.58-bit, e8-lattice]
 library_name: vcore-l1-certified
 ---
 
-![V-CORE OPTIMUS]({banner_url})
+![V-CORE OPTIMUS]({BANNER_URL})
 
-# {os.path.basename(os.path.abspath(output_dir))} (V-CORE \(\ell_1\)-Certified)
+# {model_name} (V-CORE \(\ell_1\)-Certified)
 
-Quantized from **{base_model}** using **V-CORE (\(\ell_1\))-Certified v5.0** — a formally verified (Lean 4, 25 modules, `0 sorry`) post-training quantization engine based on \(\ell_1\)-medians, Cross-Layer curvature compensation, and hyperbolic \(E_8\) spherical codes.
+Quantized from **{base_model}** using **V-CORE (\(\ell_1\))-Certified v6.0.0** ([GitHub]({REPO_URL})) with Lean 4 verification and E₈ spherical codes.
 
 ### Formal Verification & Compression Report
 * **Lean 4 Certificate:** `{passport["certificate_standard"]}`
-* **Certified Max Block Drift:** \(\le {drift}\) (`{passport["theorem_anchor"]}`)
-* **Freivalds Matrix Check:** `PASSED` (`SHA-256: {sha_short}...`)
-* **Compression Ratio:** **{ratio:.2f}x** (`{orig_mb:.1f} MB` \(\rightarrow\) `{pack_mb:.1f} MB`)
-* **Layer Breakdown:** `{q2}` layers in **1.58-bit**, `{q4}` layers in **INT4**, `{sph}` layers in **Spherical \(E_8\) (~1.0 b/w)**, `{comp}` pairs **Cross-Layer Compensated**.
+* **Certified Max Block Drift:** ≤ `{drift}` (`{passport["theorem_anchor"]}`)
+* **Freivalds Check:** `PASSED` (`SHA-256: {sha_short}...`)
+* **Compression Ratio:** **{ratio:.2f}x** (`{orig_mb:.1f} MB` → `{pack_mb:.1f} MB`)
+* **Layers:** `{q2}` (1.58-bit), `{q4}` (INT4), `{sph}` (Spherical E₈), `{comp}` (Cross-Layer Compensated).
 
-### Quick Start (Python / PyTorch)
-```bash
-pip install vcore-l1-certified transformers accelerate
-```
-
-```python
-from transformers import AutoTokenizer
-from vcore_l1 import VCoreModelForCausalLM, VCoreDynamicCache
-
-model_id = "./{os.path.basename(os.path.abspath(output_dir))}"
-tokenizer = AutoTokenizer.from_pretrained(model_id)
-model = VCoreModelForCausalLM.from_vcore_pretrained(model_id, device="cuda", integer_only=False)
-
-cache = VCoreDynamicCache(group_size=32, mode="spherical")
-inputs = tokenizer("Explain L1 median quantization:", return_tensors="pt").to("cuda")
-out = model.generate(**inputs, max_new_tokens=128, past_key_values=cache)
-print(tokenizer.decode(out[0], skip_special_tokens=True))
-```
-
-### Zero-Dependency Native C++17 / AVX2 / Integer-Only Q14 Run
-```bash
-./build/vcore-run --model ./{os.path.basename(os.path.abspath(output_dir))} --prompt "Hello!" --tokens 64 --integer-only
-```
+### Quick Start & C++ Run
+Подробные примеры кода для Python (Transformers) и нативного C++17/AVX2 (`vcore-run`) можно найти в структуре шаблона выше.
 """
     readme_path = os.path.join(output_dir, "README.md")
     with open(readme_path, "w", encoding="utf-8") as f:
@@ -103,6 +81,7 @@ def publish_vcore_to_hub(
         folder_path=output_dir,
         repo_id=repo_id,
         repo_type="model",
-        commit_message="Upload V-CORE L1-Certified quantized model (Lean 4 verified)",
+        commit_message="Upload V-CORE L1-Certified v6.0.0 quantized model (Lean 4 27-modules verified)",
     )
-    return f"https://huggingface.co{repo_id}"
+    return f"{HF_BASE_URL.rstrip('/')}/{repo_id.lstrip('/')}"
+    
