@@ -199,3 +199,76 @@ extern "C" void run_vcore_fused_gemm(const uint8_t* d_W_packed,
         );
     }
 }
+
+// Warp-параллельное INT4 {-7..+7} GEMV/GEMM ядро (8 нибблов на 32-битное слово uint32)
+extern "C" __global__
+void vcore_fused_int4_gemv_warp(const uint8_t* __restrict__ W_packed,
+                                const float* __restrict__ block_scales,
+                                const float* __restrict__ X,
+                                float* __restrict__ Y,
+                                int batch_tokens,
+                                int out_features,
+                                int in_features,
+                                int group_size) {
+    int warp_id = (blockIdx.x * blockDim.x + threadIdx.x) / WARP_SIZE;
+    int lane_id = threadIdx.x & (WARP_SIZE - 1);
+    int row = warp_id % out_features;
+    int tok = warp_id / out_features;
+    if (tok >= batch_tokens) return;
+
+    int blocks_per_row = in_features / group_size;
+    int bytes_per_row = in_features / 2;
+    int base_byte_offset = row * bytes_per_row;
+    int base_scale_offset = row * blocks_per_row;
+    const float* x_tok = X + (size_t)tok * in_features;
+
+    float lane_acc = 0.0f;
+    for (int b = lane_id; b < blocks_per_row; b += WARP_SIZE) {
+        float block_acc = 0.0f;
+        int col_start = b * group_size;
+        int byte_start = base_byte_offset + (col_start / 2);
+        int num_bytes = group_size / 2;
+
+        int num_words = num_bytes / 4;
+        const uint32_t* word_ptr = reinterpret_cast<const uint32_t*>(W_packed + byte_start);
+        for (int w = 0; w < num_words; ++w) {
+            uint32_t packed32 = word_ptr[w];
+            int c = col_start + w * 8;
+            #pragma unroll
+            for (int k = 0; k < 8; ++k) {
+                int nib = (packed32 >> (k * 4)) & 0x0F;
+                block_acc += (float)(nib - 7) * x_tok[c + k];
+            }
+        }
+        for (int j = num_words * 4; j < num_bytes; ++j) {
+            uint8_t p = W_packed[byte_start + j];
+            int c = col_start + j * 2;
+            block_acc += (float)((int)(p & 0x0F) - 7) * x_tok[c]
+                       + (float)((int)((p >> 4) & 0x0F) - 7) * x_tok[c + 1];
+        }
+        lane_acc += block_acc * block_scales[base_scale_offset + b];
+    }
+
+    for (int offset = WARP_SIZE / 2; offset > 0; offset >>= 1) {
+        lane_acc += __shfl_down_sync(0xffffffff, lane_acc, offset);
+    }
+    if (lane_id == 0) {
+        Y[(size_t)tok * out_features + row] = lane_acc;
+    }
+}
+
+extern "C" void run_vcore_fused_int4_gemm(const uint8_t* d_W_packed,
+                                          const float* d_scales,
+                                          const float* d_X,
+                                          float* d_Y,
+                                          int batch_tokens,
+                                          int out_features,
+                                          int in_features,
+                                          int group_size) {
+    int threadsPerBlock = 256;
+    int totalThreads = batch_tokens * out_features * WARP_SIZE;
+    int gridSize = (totalThreads + threadsPerBlock - 1) / threadsPerBlock;
+    vcore_fused_int4_gemv_warp<<<gridSize, threadsPerBlock>>>(
+        d_W_packed, d_scales, d_X, d_Y, batch_tokens, out_features, in_features, group_size
+    );
+}
