@@ -3,7 +3,8 @@
  * Licensed under the GNU Affero General Public License v3.0 (AGPL-3.0).
  *
  * vcore-run: Standalone Zero-Dependency C++17 / AVX2 Inference Engine
- * Supports standard AVX2 mode, H8 Gauge Rotation, E8 Spherical LUT & --integer-only Q14 mode.
+ * Supports standard AVX2 mode (1.58-bit & INT4), H8 Gauge Rotation, E8 Spherical LUT,
+ * --eval-ppl fast perplexity mode & --integer-only Q14 mode.
  */
 
 #include <stdint.h>
@@ -41,6 +42,15 @@ extern "C" void vcore_cpu_fused_gemm(const uint8_t* W_packed,
                                      int out_features,
                                      int in_features,
                                      int group_size);
+
+extern "C" void vcore_cpu_fused_gemm_int4(const uint8_t* W_packed,
+                                          const float* block_scales,
+                                          const float* X,
+                                          float* Y,
+                                          int batch_tokens,
+                                          int out_features,
+                                          int in_features,
+                                          int group_size);
 
 // =========================================================================
 // ПОБИТОВО-ТОЧНЫЕ ЦЕЛОЧИСЛЕННЫЕ ПРИМИТИВЫ Q14 (СООТВЕТСТВУЮТ LEAN 4 МОДУЛЮ 24)
@@ -94,7 +104,6 @@ static void rms_norm_integer_q14(float* out, const float* x, const float* w, int
         out[i] = q14_to_float(normed);
     }
 }
-
 static inline float fp16_to_fp32(uint16_t h) {
     uint32_t sign = (uint32_t)(h & 0x8000u) << 16;
     uint32_t exp  = (h >> 10) & 0x1Fu;
@@ -128,6 +137,7 @@ static inline float bf16_to_fp32(uint16_t b) {
     memcpy(&out, &f, sizeof(float));
     return out;
 }
+
 struct TensorView {
     std::string dtype;
     std::vector<int64_t> shape;
@@ -251,7 +261,6 @@ private:
         }
     }
 };
-
 struct ModelConfig {
     int hidden_size = 1536;
     int intermediate_size = 8960;
@@ -294,6 +303,7 @@ static ModelConfig load_config(const std::string& dir_path) {
     cfg.rope_theta = parse_json_float(content, "rope_theta", cfg.rope_theta);
     return cfg;
 }
+
 static std::vector<float> tensor_to_f32(const TensorView& tv) {
     size_t n = 1;
     for (auto d : tv.shape) n *= (size_t)d;
@@ -361,7 +371,6 @@ static std::vector<float> unpack_spherical_e8_tensor(SafetensorsLoader& st, cons
     }
     return out;
 }
-
 struct NativeLinear {
     bool is_packed = false;
     bool has_hadamard = false;
@@ -455,28 +464,8 @@ struct NativeLinear {
 
         if (is_packed && bits == 2 && (in_features % group_size == 0)) {
             vcore_cpu_fused_gemm(packed_ptr, scales_f32.data(), x_in, y, 1, out_features, in_features, group_size);
-        } else if (is_packed && bits == 4) {
-            int blocks_per_row = in_features / group_size;
-            int bytes_per_row = in_features / 2;
-            int bytes_per_block = group_size / 2;
-            #pragma omp parallel for schedule(static)
-            for (int r = 0; r < out_features; ++r) {
-                const uint8_t* wr = packed_ptr + (size_t)r * bytes_per_row;
-                const float* sr = scales_f32.data() + (size_t)r * blocks_per_row;
-                float tot = 0.0f;
-                for (int b = 0; b < blocks_per_row; ++b) {
-                    const uint8_t* wb = wr + b * bytes_per_block;
-                    const float* xb = x_in + b * group_size;
-                    float dot = 0.0f;
-                    for (int j = 0; j < bytes_per_block; ++j) {
-                        uint8_t p = wb[j];
-                        dot += (float)((int)(p & 0x0F) - 7) * xb[j * 2]
-                             + (float)((int)((p >> 4) & 0x0F) - 7) * xb[j * 2 + 1];
-                    }
-                    tot += dot * sr[b];
-                }
-                y[r] = tot;
-            }
+        } else if (is_packed && bits == 4 && (in_features % group_size == 0)) {
+            vcore_cpu_fused_gemm_int4(packed_ptr, scales_f32.data(), x_in, y, 1, out_features, in_features, group_size);
         } else {
             #pragma omp parallel for schedule(static)
             for (int r = 0; r < out_features; ++r) {
@@ -542,6 +531,7 @@ int main(int argc, char** argv) {
     std::vector<int> prompt_ids = {151644, 8948, 198, 2610, 525, 264, 10950, 17847, 13, 151645, 198, 151644, 872, 198, 3838, 374, 220, 17, 10, 17, 30, 151645, 198, 151644, 77091, 198};
     int max_new_tokens = 64;
     bool integer_only = false;
+    bool eval_ppl = false;
 
     for (int i = 1; i < argc; ++i) {
         std::string arg = argv[i];
@@ -553,6 +543,8 @@ int main(int argc, char** argv) {
             max_new_tokens = std::stoi(argv[++i]);
         } else if (arg == "--integer-only") {
             integer_only = true;
+        } else if (arg == "--eval-ppl") {
+            eval_ppl = true;
         } else if (arg == "--prompt-ids" && i + 1 < argc) {
             prompt_ids.clear();
             std::stringstream ss(argv[++i]);
@@ -565,9 +557,10 @@ int main(int argc, char** argv) {
 
     if (model_dir.empty()) {
         std::cout << "V-CORE Native C++17 / AVX2 Standalone Runtime (vcore-run v6.0)\n"
-                  << "Usage: ./build/vcore-run --model <vcore_model_or_bundle> --prompt \"Hello!\" [--tokens 64] [--integer-only]\n";
+                  << "Usage: ./build/vcore-run --model <vcore_model_or_bundle> --prompt \"Hello!\" [--tokens 64] [--eval-ppl] [--integer-only]\n";
         return 0;
-}
+    }
+
     auto t_load0 = std::chrono::high_resolution_clock::now();
     ModelConfig cfg;
     VCoreBPETokenizer tokenizer;
@@ -763,6 +756,29 @@ int main(int argc, char** argv) {
         }
         return best_id;
     };
+
+    if (eval_ppl && prompt_ids.size() > 1) {
+        auto t_ppl0 = std::chrono::high_resolution_clock::now();
+        double nll_sum = 0.0;
+        int count = 0;
+        for (size_t i = 0; i + 1 < prompt_ids.size(); ++i) {
+            forward_token(prompt_ids[i], (int)i);
+            float max_l = *std::max_element(logits.begin(), logits.end());
+            double sum_exp = 0.0;
+            for (int v_i = 0; v_i < cfg.vocab_size; ++v_i) {
+                sum_exp += exp((double)logits[v_i] - (double)max_l);
+            }
+            int target_id = prompt_ids[i + 1];
+            double log_prob = ((double)logits[target_id] - (double)max_l) - log(sum_exp);
+            nll_sum -= log_prob;
+            count++;
+        }
+        auto t_ppl1 = std::chrono::high_resolution_clock::now();
+        double ppl_sec = std::chrono::duration<double>(t_ppl1 - t_ppl0).count();
+        std::cout << "\n[vcore-run] Native C++ Perplexity (PPL на " << count << " токенах): "
+                  << exp(nll_sum / std::max(count, 1)) << " (за " << ppl_sec << " с)\n";
+        return 0;
+    }
 
     int pos = 0;
     int next_tok = prompt_ids.at(0);
