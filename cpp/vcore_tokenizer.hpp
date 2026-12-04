@@ -33,6 +33,11 @@ public:
         std::ifstream f(model_dir + "/tokenizer.json");
         if (!f.is_open()) return false;
         std::string json((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+        return load_from_json(json);
+    }
+
+    bool load_from_json(const std::string& json) {
+        if (json.empty()) return false;
 
         // 1. Парсим словарь "vocab": { "token": id, ... }
         size_t vocab_pos = json.find("\"vocab\"");
