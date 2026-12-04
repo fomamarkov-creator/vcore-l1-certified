@@ -128,7 +128,6 @@ static inline float bf16_to_fp32(uint16_t b) {
     memcpy(&out, &f, sizeof(float));
     return out;
 }
-
 struct TensorView {
     std::string dtype;
     std::vector<int64_t> shape;
@@ -252,6 +251,7 @@ private:
         }
     }
 };
+
 struct ModelConfig {
     int hidden_size = 1536;
     int intermediate_size = 8960;
@@ -294,7 +294,6 @@ static ModelConfig load_config(const std::string& dir_path) {
     cfg.rope_theta = parse_json_float(content, "rope_theta", cfg.rope_theta);
     return cfg;
 }
-
 static std::vector<float> tensor_to_f32(const TensorView& tv) {
     size_t n = 1;
     for (auto d : tv.shape) n *= (size_t)d;
@@ -425,14 +424,10 @@ struct NativeLinear {
         if (out_features == 0 || in_features == 0) return;
         std::vector<float> x_buf;
         const float* x_in = x;
-        if (!perm.empty()) {
-            x_buf.resize(in_features);
-            for (int i = 0; i < in_features; ++i) x_buf[i] = x[perm[i]];
-            x_in = x_buf.data();
-        }
 
+        // 1. Сначала ортогональный поворот H8 (строго как в VCoreLinear.forward)
         if (has_hadamard) {
-            if (x_buf.empty()) x_buf.assign(x_in, x_in + in_features);
+            x_buf.assign(x_in, x_in + in_features);
             const float inv_s8 = 0.35355339059327376f;
             for (int b = 0; b + 8 <= in_features; b += 8) {
                 float* v = x_buf.data() + b;
@@ -447,6 +442,14 @@ struct NativeLinear {
                 v[4] = (b0 - b4) * inv_s8; v[5] = (b1 - b5) * inv_s8;
                 v[6] = (b2 - b6) * inv_s8; v[7] = (b3 - b7) * inv_s8;
             }
+            x_in = x_buf.data();
+        }
+
+        // 2. Затем перестановка каналов с выбросами (vcore_perm)
+        if (!perm.empty()) {
+            std::vector<float> x_perm(in_features);
+            for (int i = 0; i < in_features; ++i) x_perm[i] = x_in[perm[i]];
+            x_buf = std::move(x_perm);
             x_in = x_buf.data();
         }
 
@@ -564,8 +567,7 @@ int main(int argc, char** argv) {
         std::cout << "V-CORE Native C++17 / AVX2 Standalone Runtime (vcore-run v6.0)\n"
                   << "Usage: ./build/vcore-run --model <vcore_model_or_bundle> --prompt \"Hello!\" [--tokens 64] [--integer-only]\n";
         return 0;
-    }
-
+}
     auto t_load0 = std::chrono::high_resolution_clock::now();
     ModelConfig cfg;
     VCoreBPETokenizer tokenizer;
@@ -615,7 +617,8 @@ int main(int argc, char** argv) {
             std::cerr << "[ERROR] Не удалось загрузить .safetensors из: " << model_dir << "\n";
             return 1;
         }
-}
+    }
+
     std::vector<float> embed_tokens = st.tensors.count("model.embed_tokens.weight.vcore_sph_idx")
         ? unpack_spherical_e8_tensor(st, "model.embed_tokens.weight")
         : tensor_to_f32(st.tensors["model.embed_tokens.weight"]);
@@ -649,7 +652,6 @@ int main(int argc, char** argv) {
     std::cout << "[vcore-run] Модель загружена через mmap за " << load_ms << " мс ("
               << cfg.num_hidden_layers << " слоев, BPE=" << (has_tok ? "OK" : "IDs")
               << ", mode=" << (integer_only ? "INTEGER-ONLY-Q14" : "AVX2-FP32") << ")\n";
-
     int head_dim = cfg.hidden_size / cfg.num_attention_heads;
     int kv_dim = cfg.num_key_value_heads * head_dim;
     int kv_mul = cfg.num_attention_heads / cfg.num_key_value_heads;
@@ -700,7 +702,8 @@ int main(int argc, char** argv) {
                     score *= scale;
                     att_scores[t] = score;
                     if (score > max_s) max_s = score;
-}
+                }
+
                 float* oh = att_out.data() + h * head_dim;
                 if (integer_only) {
                     int64_t max_q = float_to_q14(max_s);
