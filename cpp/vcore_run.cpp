@@ -26,6 +26,9 @@
 #include <sstream>
 #include <string>
 #include <vector>
+#if defined(__AVX2__)
+#include <immintrin.h>
+#endif
 
 #if defined(_OPENMP)
 #include <omp.h>
@@ -262,15 +265,30 @@ private:
     }
 };
 struct ModelConfig {
+    std::string model_type = "qwen2";
     int hidden_size = 1536;
     int intermediate_size = 8960;
+    int moe_intermediate_size = 0;
     int num_hidden_layers = 28;
     int num_attention_heads = 12;
     int num_key_value_heads = 2;
+    int num_experts = 0;
+    int num_experts_per_tok = 0;
     int vocab_size = 151936;
     float rms_norm_eps = 1e-6f;
     float rope_theta = 1000000.0f;
+    bool gemma_norm = false;
 };
+
+static std::string parse_json_str(const std::string& json, const std::string& key, const std::string& def_val) {
+    size_t p = json.find("\"" + key + "\"");
+    if (p == std::string::npos) return def_val;
+    size_t c = json.find(':', p);
+    size_t q1 = json.find('"', c + 1);
+    size_t q2 = (q1 != std::string::npos) ? json.find('"', q1 + 1) : std::string::npos;
+    if (q2 == std::string::npos) return def_val;
+    return json.substr(q1 + 1, q2 - q1 - 1);
+}
 
 static int parse_json_int(const std::string& json, const std::string& key, int def_val) {
     size_t p = json.find("\"" + key + "\"");
@@ -288,19 +306,28 @@ static float parse_json_float(const std::string& json, const std::string& key, f
     return std::stof(json.substr(c + 1));
 }
 
+static void parse_config_json(const std::string& content, ModelConfig& cfg) {
+    cfg.model_type = parse_json_str(content, "model_type", cfg.model_type);
+    cfg.hidden_size = parse_json_int(content, "hidden_size", cfg.hidden_size);
+    cfg.intermediate_size = parse_json_int(content, "intermediate_size", cfg.intermediate_size);
+    cfg.moe_intermediate_size = parse_json_int(content, "moe_intermediate_size", cfg.intermediate_size);
+    cfg.num_hidden_layers = parse_json_int(content, "num_hidden_layers", cfg.num_hidden_layers);
+    cfg.num_attention_heads = parse_json_int(content, "num_attention_heads", cfg.num_attention_heads);
+    cfg.num_key_value_heads = parse_json_int(content, "num_key_value_heads", cfg.num_attention_heads);
+    cfg.num_experts = parse_json_int(content, "num_experts", parse_json_int(content, "num_local_experts", 0));
+    cfg.num_experts_per_tok = parse_json_int(content, "num_experts_per_tok", 2);
+    cfg.vocab_size = parse_json_int(content, "vocab_size", cfg.vocab_size);
+    cfg.rms_norm_eps = parse_json_float(content, "rms_norm_eps", cfg.rms_norm_eps);
+    cfg.rope_theta = parse_json_float(content, "rope_theta", cfg.rope_theta);
+    cfg.gemma_norm = (cfg.model_type.find("gemma") != std::string::npos);
+}
+
 static ModelConfig load_config(const std::string& dir_path) {
     ModelConfig cfg;
     std::ifstream f(dir_path + "/config.json");
     if (!f.is_open()) return cfg;
     std::string content((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
-    cfg.hidden_size = parse_json_int(content, "hidden_size", cfg.hidden_size);
-    cfg.intermediate_size = parse_json_int(content, "intermediate_size", cfg.intermediate_size);
-    cfg.num_hidden_layers = parse_json_int(content, "num_hidden_layers", cfg.num_hidden_layers);
-    cfg.num_attention_heads = parse_json_int(content, "num_attention_heads", cfg.num_attention_heads);
-    cfg.num_key_value_heads = parse_json_int(content, "num_key_value_heads", cfg.num_attention_heads);
-    cfg.vocab_size = parse_json_int(content, "vocab_size", cfg.vocab_size);
-    cfg.rms_norm_eps = parse_json_float(content, "rms_norm_eps", cfg.rms_norm_eps);
-    cfg.rope_theta = parse_json_float(content, "rope_theta", cfg.rope_theta);
+    parse_config_json(content, cfg);
     return cfg;
 }
 
@@ -481,22 +508,68 @@ struct NativeLinear {
         }
     }
 };
-static void rms_norm(float* out, const float* x, const float* w, int size, float eps, bool integer_only) {
-    if (integer_only) {
+static void rms_norm(float* out, const float* x, const float* w, int size, float eps, bool integer_only, bool gemma_offset = false) {
+    if (integer_only && !gemma_offset) {
         rms_norm_integer_q14(out, x, w, size, eps);
         return;
     }
     float ss = 0.0f;
     for (int i = 0; i < size; ++i) ss += x[i] * x[i];
     ss = 1.0f / sqrtf(ss / (float)size + eps);
-    for (int i = 0; i < size; ++i) out[i] = x[i] * ss * w[i];
+    for (int i = 0; i < size; ++i) {
+        float scale_w = gemma_offset ? (1.0f + w[i]) : w[i];
+        out[i] = x[i] * ss * scale_w;
+    }
 }
+
+static inline float dot_avx2_f32(const float* a, const float* b, int n) {
+    float sum = 0.0f;
+    int i = 0;
+#if defined(__AVX2__)
+    __m256 vsum = _mm256_setzero_ps();
+    for (; i + 8 <= n; i += 8) {
+        __m256 va = _mm256_loadu_ps(a + i);
+        __m256 vb = _mm256_loadu_ps(b + i);
+        vsum = _mm256_fmadd_ps(va, vb, vsum);
+    }
+    float tmp[8];
+    _mm256_storeu_ps(tmp, vsum);
+    sum = tmp[0] + tmp[1] + tmp[2] + tmp[3] + tmp[4] + tmp[5] + tmp[6] + tmp[7];
+#endif
+    for (; i < n; ++i) sum += a[i] * b[i];
+    return sum;
+}
+
+static inline void quantize_kv_head_i8(const float* src, int8_t* dst, float& scale, int head_dim) {
+    float mx = 1e-8f;
+    for (int i = 0; i < head_dim; ++i) {
+        float a = fabsf(src[i]);
+        if (a > mx) mx = a;
+    }
+    scale = mx / 127.0f;
+    float inv = 127.0f / mx;
+    for (int i = 0; i < head_dim; ++i) dst[i] = (int8_t)lrintf(src[i] * inv);
+}
+
+static inline float dot_q_k_i8(const float* qh, const int8_t* kh, float k_scale, int head_dim) {
+    float acc = 0.0f;
+    for (int i = 0; i < head_dim; ++i) acc += qh[i] * (float)kh[i];
+    return acc * k_scale;
+}
+
+struct MoEExpert {
+    NativeLinear gate_proj, up_proj, down_proj;
+};
 
 struct TransformerLayer {
     std::vector<float> input_layernorm;
     std::vector<float> post_attention_layernorm;
     NativeLinear q_proj, k_proj, v_proj, o_proj;
     NativeLinear gate_proj, up_proj, down_proj;
+    bool is_moe = false;
+    NativeLinear moe_gate;
+    std::vector<MoEExpert> experts;
+    NativeLinear shared_gate, shared_up, shared_down;
 };
 
 static inline void apply_rope_head(float* vec, int head_dim, int pos, float rope_theta, bool integer_only) {
@@ -576,15 +649,9 @@ int main(int argc, char** argv) {
         }
         std::string cfg_json = bundle_mmap.read_text_entry("config.json");
         if (!cfg_json.empty()) {
-            cfg.hidden_size = parse_json_int(cfg_json, "hidden_size", cfg.hidden_size);
-            cfg.intermediate_size = parse_json_int(cfg_json, "intermediate_size", cfg.intermediate_size);
-            cfg.num_hidden_layers = parse_json_int(cfg_json, "num_hidden_layers", cfg.num_hidden_layers);
-            cfg.num_attention_heads = parse_json_int(cfg_json, "num_attention_heads", cfg.num_attention_heads);
-            cfg.num_key_value_heads = parse_json_int(cfg_json, "num_key_value_heads", cfg.num_attention_heads);
-            cfg.vocab_size = parse_json_int(cfg_json, "vocab_size", cfg.vocab_size);
-            cfg.rms_norm_eps = parse_json_float(cfg_json, "rms_norm_eps", cfg.rms_norm_eps);
-            cfg.rope_theta = parse_json_float(cfg_json, "rope_theta", cfg.rope_theta);
+            parse_config_json(cfg_json, cfg);
         }
+
         std::string tok_json = bundle_mmap.read_text_entry("tokenizer.json");
         if (!tok_json.empty()) {
             has_tok = tokenizer.load_from_json(tok_json);
@@ -636,10 +703,26 @@ int main(int argc, char** argv) {
         layers[l].k_proj.init(st, p + ".self_attn.k_proj");
         layers[l].v_proj.init(st, p + ".self_attn.v_proj");
         layers[l].o_proj.init(st, p + ".self_attn.o_proj");
-        layers[l].gate_proj.init(st, p + ".mlp.gate_proj");
-        layers[l].up_proj.init(st, p + ".mlp.up_proj");
-        layers[l].down_proj.init(st, p + ".mlp.down_proj");
+        if (cfg.num_experts > 0 && st.tensors.count(p + ".mlp.gate.weight.vcore_packed") || st.tensors.count(p + ".mlp.gate.weight")) {
+            layers[l].is_moe = true;
+            layers[l].moe_gate.init(st, p + ".mlp.gate");
+            layers[l].experts.resize(cfg.num_experts);
+            for (int e = 0; e < cfg.num_experts; ++e) {
+                std::string ep = p + ".mlp.experts." + std::to_string(e);
+                layers[l].experts[e].gate_proj.init(st, ep + ".gate_proj");
+                layers[l].experts[e].up_proj.init(st, ep + ".up_proj");
+                layers[l].experts[e].down_proj.init(st, ep + ".down_proj");
+            }
+            layers[l].shared_gate.init(st, p + ".mlp.shared_expert.gate_proj");
+            layers[l].shared_up.init(st, p + ".mlp.shared_expert.up_proj");
+            layers[l].shared_down.init(st, p + ".mlp.shared_expert.down_proj");
+        } else {
+            layers[l].gate_proj.init(st, p + ".mlp.gate_proj");
+            layers[l].up_proj.init(st, p + ".mlp.up_proj");
+            layers[l].down_proj.init(st, p + ".mlp.down_proj");
+        }
     }
+
     auto t_load1 = std::chrono::high_resolution_clock::now();
     double load_ms = std::chrono::duration<double, std::milli>(t_load1 - t_load0).count();
     std::cout << "[vcore-run] Модель загружена через mmap за " << load_ms << " мс ("
@@ -650,22 +733,42 @@ int main(int argc, char** argv) {
     int kv_mul = cfg.num_attention_heads / cfg.num_key_value_heads;
     int max_seq = (int)prompt_ids.size() + max_new_tokens + 8;
 
-    std::vector<float> key_cache((size_t)cfg.num_hidden_layers * max_seq * kv_dim, 0.0f);
-    std::vector<float> val_cache((size_t)cfg.num_hidden_layers * max_seq * kv_dim, 0.0f);
+    // Квантованный INT8 KV-кэш (4x экономия RAM при сохранении точности внимания)
+    std::vector<int8_t> key_cache_i8((size_t)cfg.num_hidden_layers * max_seq * kv_dim, 0);
+    std::vector<int8_t> val_cache_i8((size_t)cfg.num_hidden_layers * max_seq * kv_dim, 0);
+    std::vector<float> key_scales((size_t)cfg.num_hidden_layers * max_seq * cfg.num_key_value_heads, 0.0f);
+    std::vector<float> val_scales((size_t)cfg.num_hidden_layers * max_seq * cfg.num_key_value_heads, 0.0f);
 
-    std::vector<float> x(cfg.hidden_size), xb(cfg.hidden_size), xb2(cfg.hidden_size);
+    int max_inter = std::max(cfg.intermediate_size, cfg.moe_intermediate_size);
+    std::vector<float> x(cfg.hidden_size), xb(cfg.hidden_size), xb2(cfg.hidden_size), xb_exp(cfg.hidden_size);
     std::vector<float> q(cfg.hidden_size), k(kv_dim), v(kv_dim), att_out(cfg.hidden_size);
-    std::vector<float> hb(cfg.intermediate_size), hb2(cfg.intermediate_size);
+    std::vector<float> hb(max_inter), hb2(max_inter);
+    std::vector<float> router_logits(std::max(1, cfg.num_experts));
     std::vector<float> logits(cfg.vocab_size);
     std::vector<float> att_scores(max_seq);
     std::vector<int64_t> att_exp_q14(max_seq);
+
+    auto run_swiglu_mlp = [&](const NativeLinear& g_p, const NativeLinear& u_p, const NativeLinear& d_p,
+                              const float* in_vec, float* out_vec) {
+        int inter = g_p.out_features;
+        g_p.forward(in_vec, hb.data());
+        u_p.forward(in_vec, hb2.data());
+        for (int i = 0; i < inter; ++i) {
+            float val = hb[i];
+            float sig = integer_only
+                ? q14_to_float((Q_ONE << Q_BITS) / (Q_ONE + fixed_point_exp_q14(float_to_q14(-val), 4)))
+                : (1.0f / (1.0f + expf(-val)));
+            hb[i] = (val * sig) * hb2[i];
+        }
+        d_p.forward(hb.data(), out_vec);
+    };
 
     auto forward_token = [&](int token_id, int pos) {
         memcpy(x.data(), embed_tokens.data() + (size_t)token_id * cfg.hidden_size, cfg.hidden_size * sizeof(float));
 
         for (int l = 0; l < cfg.num_hidden_layers; ++l) {
             auto& layer = layers[l];
-            rms_norm(xb.data(), x.data(), layer.input_layernorm.data(), cfg.hidden_size, cfg.rms_norm_eps, integer_only);
+            rms_norm(xb.data(), x.data(), layer.input_layernorm.data(), cfg.hidden_size, cfg.rms_norm_eps, integer_only, cfg.gemma_norm);
 
             layer.q_proj.forward(xb.data(), q.data());
             layer.k_proj.forward(xb.data(), k.data());
@@ -676,11 +779,11 @@ int main(int argc, char** argv) {
             }
             for (int h = 0; h < cfg.num_key_value_heads; ++h) {
                 apply_rope_head(k.data() + h * head_dim, head_dim, pos, cfg.rope_theta, integer_only);
+                size_t sc_idx = ((size_t)l * max_seq + pos) * cfg.num_key_value_heads + h;
+                size_t kv_off = ((size_t)l * max_seq + pos) * kv_dim + h * head_dim;
+                quantize_kv_head_i8(k.data() + h * head_dim, key_cache_i8.data() + kv_off, key_scales[sc_idx], head_dim);
+                quantize_kv_head_i8(v.data() + h * head_dim, val_cache_i8.data() + kv_off, val_scales[sc_idx], head_dim);
             }
-
-            size_t cache_offset = ((size_t)l * max_seq + pos) * kv_dim;
-            memcpy(key_cache.data() + cache_offset, k.data(), kv_dim * sizeof(float));
-            memcpy(val_cache.data() + cache_offset, v.data(), kv_dim * sizeof(float));
 
             std::fill(att_out.begin(), att_out.end(), 0.0f);
             float scale = 1.0f / sqrtf((float)head_dim);
@@ -689,10 +792,9 @@ int main(int argc, char** argv) {
                 int kv_h = h / kv_mul;
                 float max_s = -1e30f;
                 for (int t = 0; t <= pos; ++t) {
-                    const float* kh = key_cache.data() + ((size_t)l * max_seq + t) * kv_dim + kv_h * head_dim;
-                    float score = 0.0f;
-                    for (int i = 0; i < head_dim; ++i) score += qh[i] * kh[i];
-                    score *= scale;
+                    size_t sc_idx = ((size_t)l * max_seq + t) * cfg.num_key_value_heads + kv_h;
+                    const int8_t* kh = key_cache_i8.data() + ((size_t)l * max_seq + t) * kv_dim + kv_h * head_dim;
+                    float score = dot_q_k_i8(qh, kh, key_scales[sc_idx], head_dim) * scale;
                     att_scores[t] = score;
                     if (score > max_s) max_s = score;
                 }
@@ -709,8 +811,10 @@ int main(int argc, char** argv) {
                     if (sum_q < 1) sum_q = 1;
                     for (int t = 0; t <= pos; ++t) {
                         float w_att = (float)((att_exp_q14[t] << Q_BITS) / sum_q) / (float)Q_ONE;
-                        const float* vh = val_cache.data() + ((size_t)l * max_seq + t) * kv_dim + kv_h * head_dim;
-                        for (int i = 0; i < head_dim; ++i) oh[i] += w_att * vh[i];
+                        size_t sc_idx = ((size_t)l * max_seq + t) * cfg.num_key_value_heads + kv_h;
+                        float v_sc = w_att * val_scales[sc_idx];
+                        const int8_t* vh = val_cache_i8.data() + ((size_t)l * max_seq + t) * kv_dim + kv_h * head_dim;
+                        for (int i = 0; i < head_dim; ++i) oh[i] += v_sc * (float)vh[i];
                     }
                 } else {
                     float sum_e = 0.0f;
@@ -720,8 +824,10 @@ int main(int argc, char** argv) {
                     }
                     for (int t = 0; t <= pos; ++t) {
                         float w_att = att_scores[t] / sum_e;
-                        const float* vh = val_cache.data() + ((size_t)l * max_seq + t) * kv_dim + kv_h * head_dim;
-                        for (int i = 0; i < head_dim; ++i) oh[i] += w_att * vh[i];
+                        size_t sc_idx = ((size_t)l * max_seq + t) * cfg.num_key_value_heads + kv_h;
+                        float v_sc = w_att * val_scales[sc_idx];
+                        const int8_t* vh = val_cache_i8.data() + ((size_t)l * max_seq + t) * kv_dim + kv_h * head_dim;
+                        for (int i = 0; i < head_dim; ++i) oh[i] += v_sc * (float)vh[i];
                     }
                 }
             }
@@ -729,21 +835,33 @@ int main(int argc, char** argv) {
             layer.o_proj.forward(att_out.data(), xb2.data());
             for (int i = 0; i < cfg.hidden_size; ++i) x[i] += xb2[i];
 
-            rms_norm(xb.data(), x.data(), layer.post_attention_layernorm.data(), cfg.hidden_size, cfg.rms_norm_eps, integer_only);
-            layer.gate_proj.forward(xb.data(), hb.data());
-            layer.up_proj.forward(xb.data(), hb2.data());
-            for (int i = 0; i < cfg.intermediate_size; ++i) {
-                float val = hb[i];
-                float sig = integer_only
-                    ? q14_to_float((Q_ONE << Q_BITS) / (Q_ONE + fixed_point_exp_q14(float_to_q14(-val), 4)))
-                    : (1.0f / (1.0f + expf(-val)));
-                hb[i] = (val * sig) * hb2[i];
+            rms_norm(xb.data(), x.data(), layer.post_attention_layernorm.data(), cfg.hidden_size, cfg.rms_norm_eps, integer_only, cfg.gemma_norm);
+            if (layer.is_moe) {
+                layer.moe_gate.forward(xb.data(), router_logits.data());
+                std::vector<int> idx(cfg.num_experts);
+                for (int e = 0; e < cfg.num_experts; ++e) idx[e] = e;
+                int top_k = std::min(cfg.num_experts_per_tok, cfg.num_experts);
+                std::partial_sort(idx.begin(), idx.begin() + top_k, idx.end(),
+                    [&](int a, int b) { return router_logits[a] > router_logits[b]; });
+                float max_r = router_logits[idx[0]], sum_r = 0.0f;
+                for (int k_i = 0; k_i < top_k; ++k_i) sum_r += expf(router_logits[idx[k_i]] - max_r);
+                for (int k_i = 0; k_i < top_k; ++k_i) {
+                    int e_id = idx[k_i];
+                    float w_e = expf(router_logits[e_id] - max_r) / sum_r;
+                    run_swiglu_mlp(layer.experts[e_id].gate_proj, layer.experts[e_id].up_proj, layer.experts[e_id].down_proj, xb.data(), xb_exp.data());
+                    for (int i = 0; i < cfg.hidden_size; ++i) x[i] += w_e * xb_exp[i];
+                }
+                if (layer.shared_gate.out_features > 0) {
+                    run_swiglu_mlp(layer.shared_gate, layer.shared_up, layer.shared_down, xb.data(), xb_exp.data());
+                    for (int i = 0; i < cfg.hidden_size; ++i) x[i] += xb_exp[i];
+                }
+            } else {
+                run_swiglu_mlp(layer.gate_proj, layer.up_proj, layer.down_proj, xb.data(), xb2.data());
+                for (int i = 0; i < cfg.hidden_size; ++i) x[i] += xb2[i];
             }
-            layer.down_proj.forward(hb.data(), xb2.data());
-            for (int i = 0; i < cfg.hidden_size; ++i) x[i] += xb2[i];
         }
 
-        rms_norm(x.data(), x.data(), final_norm.data(), cfg.hidden_size, cfg.rms_norm_eps, integer_only);
+        rms_norm(x.data(), x.data(), final_norm.data(), cfg.hidden_size, cfg.rms_norm_eps, integer_only, cfg.gemma_norm);
         lm_head.forward(x.data(), logits.data());
 
         int best_id = 0;
