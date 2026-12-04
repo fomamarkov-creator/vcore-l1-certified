@@ -534,12 +534,27 @@ def repack_safetensors_layerwise(
             _notify(idx, total_keys, name, tensor, "RAW_INT", 0.0)
             continue
 
-        if "embed" in name or "lm_head" in name:
+        if "embed" in name or "lm_head" in name or "engram" in name:
             has_separate_lm_head = ("lm_head.weight" in state_dict) or (len(state_dict) < 150)
             is_tiny_unit_test = (tensor.numel() < 1_000_000)
+            is_lm_head = ("lm_head" in name)
             use_sph_here = spherical_emb and (has_separate_lm_head or is_tiny_unit_test)
 
-            if use_sph_here and tensor.ndim == 2 and tensor.numel() >= 64:
+            if is_lm_head and spherical_emb and tensor.ndim == 2 and tensor.numel() >= 64:
+                # Асимметричная защита выходного словаря lm_head: INT4 сохраняет PPL ~7.0 при 4x сжатии
+                w_f32 = tensor.to(device=work_device, dtype=torch.float32)
+                q_int4, scales4, err4 = _quantize_int4_blockwise(w_f32, group_size=32)
+                packed4, _ = pack_int4_to_uint8(q_int4)
+                out_tensors[f"{name}.vcore_packed"] = packed4.cpu()
+                out_tensors[f"{name}.vcore_scales"] = scales4.to(torch.float16).cpu()
+                out_tensors[f"{name}.vcore_shape"] = torch.tensor(list(tensor.shape), dtype=torch.int64)
+                out_tensors[f"{name}.vcore_group"] = torch.tensor([32], dtype=torch.int64)
+                out_tensors[f"{name}.vcore_bits"] = torch.tensor([4], dtype=torch.int64)
+                total_packed_bytes += packed4.numel() + scales4.numel() * 2 + 32
+                q4_layers += 1
+                del w_f32, q_int4, scales4, packed4
+                _notify(idx, total_keys, name, tensor, "INT4_LM_HEAD", 0.03)
+            elif use_sph_here and tensor.ndim == 2 and tensor.numel() >= 64:
                 w_f32 = tensor.to(device=work_device, dtype=torch.float32)
                 sp_idx, sp_rad, orig_shape, _ = pack_spherical_code(
                     w_f32, lattice="e8", hyperbolic_poincare=True
@@ -547,8 +562,7 @@ def repack_safetensors_layerwise(
                 out_tensors[f"{name}.vcore_sph_idx"] = sp_idx.cpu()
                 out_tensors[f"{name}.vcore_sph_rad"] = sp_rad.cpu()
                 out_tensors[f"{name}.vcore_shape"] = torch.tensor(orig_shape, dtype=torch.int64)
-                packed_b = sp_idx.numel() + sp_rad.numel() * 2 + 16
-                total_packed_bytes += packed_b
+                total_packed_bytes += sp_idx.numel() + sp_rad.numel() * 2 + 16
                 spherical_layers += 1
                 del w_f32
                 _notify(idx, total_keys, name, tensor, "E8_SPHERICAL", 0.05)
@@ -561,7 +575,10 @@ def repack_safetensors_layerwise(
             continue
 
         layer_max_err = max_rel_error
-        if any(tag in name for tag in (".o_proj.", ".down_proj.", ".q_proj.", ".k_proj.", ".v_proj.")):
+        if name.endswith(".mlp.gate.weight") or ".shared_expert_gate." in name:
+            # Роутеры MoE критичны для Top-K выбора экспертов — оставляем INT4/FP16
+            layer_max_err = min(layer_max_err, 0.12)
+        elif any(tag in name for tag in (".o_proj.", ".down_proj.", ".q_proj.", ".k_proj.", ".v_proj.", ".linear_attn.")):
             layer_max_err = min(layer_max_err, 0.26)
 
         if use_tomography and name in tomogram:
