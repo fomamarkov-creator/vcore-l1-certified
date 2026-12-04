@@ -179,6 +179,19 @@ class VCoreDynamicCache:
     """
     is_compileable = False
 
+    @property
+    def is_linear(self) -> List[bool]:
+        return [False] * len(self.key_cache)
+
+    @property
+    def is_sliding(self) -> List[bool]:
+        return [False] * len(self.key_cache)
+
+    @property
+    def max_cache_len(self) -> Optional[int]:
+        return None
+
+
     def __init__(self, group_size: int = 32, bits: int = 4, mode: str = "auto", electric_lock: bool = True):
         self.kv_q = VCoreKVCacheQuantizer(group_size=group_size, bits=bits, mode=mode, electric_lock=electric_lock)
         self.key_cache: List[Tuple[torch.Tensor, torch.Tensor, Tuple[int, ...], torch.dtype]] = []
